@@ -139,6 +139,11 @@ fn warm_build_is_independent_and_skips_busy_or_incompatible_sources() {
     cargo(&repo.main, &["build", "--locked"]);
     let profile = repo.main.join("target/debug");
     fs::write(profile.join("notes"), "private").unwrap();
+    let extra = profile.join("incremental/large");
+    fs::create_dir_all(&extra).unwrap();
+    for i in 0..300 {
+        fs::write(extra.join(i.to_string()), format!("data-{i}")).unwrap();
+    }
     let lock = fs::File::open(profile.join(".cargo-lock")).unwrap();
     lock.lock().unwrap();
     let acquire = |branch: &str| repo.run(&["acquire", branch, "--session", "a", "--warm"]);
@@ -160,6 +165,19 @@ fn warm_build_is_independent_and_skips_busy_or_incompatible_sources() {
                 .is_some_and(|n| n > 0),
             "{claim}"
         );
+        for i in 0..300 {
+            let file = debug.join("incremental/large").join(i.to_string());
+            assert_eq!(fs::read_to_string(&file).unwrap(), format!("data-{i}"));
+            assert_eq!(
+                file.metadata().unwrap().modified().unwrap(),
+                extra
+                    .join(i.to_string())
+                    .metadata()
+                    .unwrap()
+                    .modified()
+                    .unwrap()
+            );
+        }
         let outputs = if debug.join("deps").is_dir() {
             debug.join("deps")
         } else {
@@ -191,6 +209,20 @@ fn warm_build_is_independent_and_skips_busy_or_incompatible_sources() {
     }
     cargo(path, &["test", "--locked"]);
     assert!(git(path, &["status", "--porcelain"]).is_empty());
+    symlink(repo.main.join("tracked"), extra.join("link")).unwrap();
+    let invalid = acquire("invalid");
+    assert!(
+        invalid["warm"]["cold"]
+            .as_str()
+            .unwrap()
+            .contains("symlink")
+    );
+    assert!(
+        !Path::new(invalid["path"].as_str().unwrap())
+            .join("target")
+            .exists()
+    );
+    fs::remove_file(extra.join("link")).unwrap();
     fs::write(
         repo.main.join("target/.rustc_info.json"),
         r#"{"outputs":{}}"#,

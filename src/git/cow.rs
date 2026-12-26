@@ -249,7 +249,7 @@ fn parent(root: &File, name: &Path, create: bool) -> Result<File> {
     Ok(dir)
 }
 
-fn stage(root: &File, name: &Path, temp: &Path, mode: u32) -> Result<u64> {
+pub(crate) fn open_source(root: &File, name: &Path) -> Result<(File, fs::Metadata)> {
     let source = File::from(openat(
         parent(root, name, false)?,
         name.file_name().context("invalid file name")?,
@@ -257,16 +257,19 @@ fn stage(root: &File, name: &Path, temp: &Path, mode: u32) -> Result<u64> {
         Mode::empty(),
     )?);
     let meta = source.metadata()?;
-    ensure!(
-        meta.is_file() && meta.len() > 0,
-        "not a nonempty regular file"
-    );
+    ensure!(meta.is_file(), "not a regular file");
     // Cloning an immutable file could leave an undeletable snapshot.
     #[cfg(target_os = "macos")]
     ensure!(
         std::os::macos::fs::MetadataExt::st_flags(&meta) == 0,
         "local file flags"
     );
+    Ok((source, meta))
+}
+
+fn stage(root: &File, name: &Path, temp: &Path, mode: u32) -> Result<u64> {
+    let (source, meta) = open_source(root, name)?;
+    ensure!(meta.len() > 0, "empty file");
     clone_file(&source, temp, mode)?;
     Ok(temp.metadata()?.len())
 }

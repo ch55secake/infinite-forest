@@ -73,9 +73,11 @@ creation, not live shared extents. Reuse and expansion do not reclone files.
 Build data has a stricter trust boundary than Git blobs. Only an explicit
 `--warm` can clone a debug profile from the calling checkout. Require clean,
 identical revisions and the active compiler's identity in Cargo's cache.
-Hold the profile locks, stage independent file clones outside the worktree,
-and install the cache without replacement. Skip cloning if a required check
-fails. The package managers own their download stores; Nova owns its replicas.
+Hold the profile locks while enumerating compiler files and cloning batches
+in parallel, even within a single `deps` directory. Reopen paths relative to
+the profile without following links. Stage the whole cache outside the
+worktree and install it without replacement only if every batch succeeds.
+The package managers own their download stores; Nova owns its replicas.
 
 ## Host operations
 
