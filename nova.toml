@@ -3,4 +3,4 @@ tools = ["cargo"]
 
 [[artifacts]]
 command = ["cargo", "build", "--release"]
-paths = ["target/release/forest"]
+paths = ["target/release/inforest"]

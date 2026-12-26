@@ -9,8 +9,10 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 use workspace::{Acquire, Release, Workspaces};
 
+const BIN_NAME: &str = env!("CARGO_BIN_NAME");
+
 #[derive(Parser)]
-#[command(name = "forest", version, about)]
+#[command(name = BIN_NAME, version, about)]
 struct Cli {
     /// Run against this repository or one of its linked worktrees.
     #[arg(short = 'C', default_value = ".", global = true)]
@@ -79,7 +81,7 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string(&claim)?);
             } else {
                 println!("{}", claim.path.display());
-                eprintln!("To release: forest release {}", claim.assignment);
+                eprintln!("To release: {BIN_NAME} release {}", claim.assignment);
             }
         }
         Command::Release(request) => {
@@ -102,7 +104,7 @@ fn main() -> ExitCode {
         if json {
             eprintln!("{}", json!({"error": format!("{error:#}")}));
         } else {
-            eprintln!("forest: {error:#}");
+            eprintln!("{BIN_NAME}: {error:#}");
         }
         return ExitCode::FAILURE;
     }

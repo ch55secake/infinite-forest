@@ -3,7 +3,7 @@
 Git worktrees for people and coding agents. Give a task its own checkout, find
 it from any Git client, and keep the work when a session finishes.
 
-The `forest` CLI creates ordinary linked worktrees. Your editor, agent host
+The `inforest` CLI creates ordinary linked worktrees. Your editor, agent host
 and other tools can see them through `git worktree list`. It works offline
 without a service, editor plugin or agent host.
 
@@ -14,7 +14,7 @@ On macOS or Linux, use current stable Rust and a Git version that supports
 
 ```sh
 cargo install --locked --path .
-forest --help
+inforest --help
 ```
 
 With Nix, `nix develop` provides the build tools. Run `nix develop -c make check`
@@ -26,14 +26,14 @@ Run from the main checkout or any linked worktree. Use `-C /path/to/repo`
 to select one explicitly.
 
 ```sh
-forest list
-path=$(forest acquire feature/test --session agent-a)
+inforest list
+path=$(inforest acquire feature/test --session agent-a)
 git -C "$path" status
 git worktree list
 ```
 
-`acquire` prints the absolute path on stdout and a `forest release <assignment>`
-command on stderr. Work in that path. When the writer has stopped, run the
+`acquire` prints the absolute path on stdout and `inforest release <assignment>`
+on stderr. Work in that path. When the writer has stopped, run the
 printed command from any checkout of the same repository.
 
 - An existing local branch keeps its tip. A new branch starts at the calling
@@ -49,17 +49,17 @@ printed command from any checkout of the same repository.
   Check `git status` before starting. A previous assignment ID cannot release
   the new one.
 
-Coordination is advisory. Forest serializes writers through a lock in the
+Coordination is advisory. `inforest` serializes writers through a lock in the
 common Git directory and stores the assignment in the linked worktree's Git
 administrative directory. Other Git clients can still edit or switch branches.
-Forest lists external checkouts but never adopts them automatically. It refuses
+`inforest` lists external checkouts but never adopts them automatically. It refuses
 to acquire locked or missing checkouts. If the branch or checkout identity
 changes, inspect the live Git registration before retrying.
 
 ## JSON for scripts
 
 ```sh
-forest --json acquire feature/test --session agent-a
+inforest --json acquire feature/test --session agent-a
 ```
 
 ```json
@@ -72,22 +72,22 @@ forest --json acquire feature/test --session agent-a
 }
 ```
 
-`created` describes the checkout, not the branch. `forest --json list` returns
+`created` describes the checkout, not the branch. `inforest --json list` returns
 `worktrees` with `path`, `branch` (short local name or `null`), `head`,
 `primary`, `bare`, `locked`, `missing`, `prunable`, `managed` and `session`.
-`forest --json release <assignment>` returns `path` and `branch`. Operation
+`inforest --json release <assignment>` returns `path` and `branch`. Operation
 failures exit nonzero and write `{"error":"…"}` to stderr.
 
 ## MCP over stdio
 
-Configure your agent to launch one `forest` process per repository. For
+Configure your agent to launch one `inforest` process per repository. For
 clients using `mcpServers`:
 
 ```json
 {
   "mcpServers": {
-    "forest": {
-      "command": "forest",
+    "inforest": {
+      "command": "inforest",
       "args": ["-C", "/absolute/path/to/repo", "mcp"]
     }
   }

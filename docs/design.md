@@ -2,7 +2,7 @@
 
 ## Git is the integration
 
-An agent asks for a branch. `forest` gives it a regular linked worktree and an
+An agent asks for a branch. `inforest` gives it a regular linked worktree and an
 absolute path. The agent works there. A person opens the same repository in
 their editor, refreshes its worktree list and sees exactly that checkout.
 Caelum is one example of a client that already reads
@@ -28,7 +28,7 @@ never gives Infinite Forest ownership of a worktree.
    edits and ignored files in place. A late release must not revoke a newer
    assignment. A client disconnect is not proof that work has stopped.
 
-The standalone Rust CLI, `forest`, and its local MCP adapter share the same
+The standalone Rust CLI, `inforest`, and its local MCP adapter share the same
 operations. Keep this workflow usable offline.
 
 ## Next milestones

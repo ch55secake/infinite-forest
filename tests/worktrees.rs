@@ -65,15 +65,15 @@ impl Repo {
         }
     }
 
-    fn forest(&self, dir: &Path) -> Command {
-        let mut cmd = command(env!("CARGO_BIN_EXE_forest"));
+    fn cli(&self, dir: &Path) -> Command {
+        let mut cmd = command(env!("CARGO_BIN_EXE_inforest"));
         cmd.arg("-C").arg(dir).arg("--root").arg(&self.root);
         cmd
     }
 
     fn run(&self, args: &[&str]) -> Value {
         let out = self
-            .forest(&self.main)
+            .cli(&self.main)
             .arg("--json")
             .args(args)
             .output()
@@ -83,7 +83,7 @@ impl Repo {
 
     fn reject(&self, args: &[&str]) {
         let out = self
-            .forest(&self.main)
+            .cli(&self.main)
             .arg("--json")
             .args(args)
             .output()
@@ -115,7 +115,7 @@ fn git_sees_the_same_checkout_before_and_after_release() {
     let porcelain = || git(&repo.main, &["worktree", "list", "--porcelain", "-z"]);
     let before = porcelain();
     assert!(before.ends_with(&registration), "{before:?}");
-    let linked = success(repo.forest(path).args(["--json", "list"]).output().unwrap());
+    let linked = success(repo.cli(path).args(["--json", "list"]).output().unwrap());
     let inventory = serde_json::from_str::<Value>(&linked).unwrap();
     assert_eq!(inventory, repo.run(&["list"]));
     assert_eq!(inventory["worktrees"][1]["session"], "agent-a");
@@ -146,7 +146,7 @@ fn concurrent_clients_from_different_checkouts_have_one_winner() {
     let repo = Repo::new();
     git(&repo.main, &["worktree", "add", "--detach", "../observer"]);
     let spawn = |dir: &Path, args: &[&str]| {
-        repo.forest(dir)
+        repo.cli(dir)
             .arg("--json")
             .args(args)
             .stdout(Stdio::piped())
@@ -259,7 +259,7 @@ fn base_is_only_used_for_new_branches_and_matching_retries() {
 fn mcp_and_cli_share_assignments_across_disconnects() {
     let repo = Repo::new();
     let mut server = repo
-        .forest(&repo.main)
+        .cli(&repo.main)
         .arg("mcp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

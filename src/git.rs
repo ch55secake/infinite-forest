@@ -86,7 +86,8 @@ impl Repository {
     pub fn worktrees(&self) -> Result<Vec<Worktree>> {
         ensure!(
             common_directory(&self.directory)? == self.common,
-            "repository changed; restart forest"
+            "repository changed; restart {}",
+            crate::BIN_NAME
         );
         let list = output(git(&self.directory).args(["worktree", "list", "--porcelain", "-z"]))?;
         list.split_terminator("\0\0")

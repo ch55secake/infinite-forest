@@ -6,7 +6,7 @@ publish = false
 description = "Git worktrees for people and coding agents"
 
 [[bin]]
-name = "forest"
+name = "inforest"
 path = "src/main.rs"
 
 [dependencies]
