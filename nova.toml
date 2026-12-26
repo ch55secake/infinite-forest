@@ -1,0 +1,6 @@
+[requirements]
+tools = ["cargo"]
+
+[[artifacts]]
+command = ["cargo", "build", "--release"]
+paths = ["target/release/forest"]
