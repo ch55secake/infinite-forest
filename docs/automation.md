@@ -1,0 +1,106 @@
+# Scripts and coding agents
+
+The CLI and the MCP server share assignments. Give each writer a unique
+session ID. Use the returned **path** as the working directory for edits
+and commands. Save the **assignment** ID to expand or release the worktree.
+
+## Shell scripts
+
+`--json` writes the result to stdout. This example uses `jq` to extract
+the path and assignment ID:
+
+```sh
+#!/bin/sh
+set -eu
+
+claim=$(inforest --json acquire fix/login --session agent-42)
+worktree=$(printf '%s\n' "$claim" | jq -er .path)
+assignment=$(printf '%s\n' "$claim" | jq -er .assignment)
+
+git -C "$worktree" status
+inforest release "$assignment"
+```
+
+The example releases the worktree immediately after checking its status.
+If you launch an agent, wait for it to stop before releasing. A failed
+operation exits nonzero and writes `{"error":"…"}` to stderr.
+
+### Reading the results
+
+`acquire` returns an object like this:
+
+```json
+{
+  "path": "/home/alex/.forest/worktrees/fix_login-52a7b903c82c",
+  "branch": "fix/login",
+  "head": "f2c26ce937723a59328d88789e3a7cc18c27a2ad",
+  "assignment": "dc6de437-a372-45f6-bbdb-4bd3ba916def",
+  "created": true,
+  "cloned": {"files": 42, "logical_bytes": 1048576, "source": "/home/alex/project"},
+  "checkout": {"mode": "full"}
+}
+```
+
+- `created` describes the worktree, not the branch. A prewarmed worktree
+  returns `prewarmed: true` and `created: false`.
+- `cloned` counts files and logical bytes cloned by this call. It doesn't
+  measure physical space saved. On new and prewarmed worktrees, `--warm`
+  adds `warm.cloned` with separate cache counts or `warm.cold` with the reason.
+- `checkout` can also be `{"mode":"sparse","directories":["docs"]}` or
+  `{"mode":"patterns"}` for custom sparse patterns.
+
+`list` returns a `worktrees` array with `path`, `branch`, `head`, `primary`,
+`bare`, `locked`, `missing`, `prunable`, `managed`, `session` and `checkout`.
+`branch` is the short local name or `null`. An unavailable checkout has
+`checkout: null`. Pool members include `pooled: true`.
+
+`prewarm` returns `head`, `requested`, `created` and the `ready` and
+`unavailable` paths. `release` returns `path` and `branch`.
+
+## MCP over stdio
+
+Configure the client to start `inforest -C /absolute/path/to/repo mcp` for
+each repository. For clients that use `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "inforest": {
+      "command": "inforest",
+      "args": ["-C", "/absolute/path/to/repo", "mcp"]
+    }
+  }
+}
+```
+
+1. Call `inspect` with `{}` to list worktrees.
+2. Call `acquire` with `{"branch":"fix/login","session":"agent-42"}`.
+   Save `structuredContent.assignment` and work in `structuredContent.path`.
+   The server can't change the client's working directory.
+3. When editing stops, call `release` with `{"assignment":"<saved ID>"}`.
+
+Disconnecting doesn't release an assignment. Retry `acquire` with the
+original arguments through MCP or the CLI to resume. Tool failures set
+`isError` and return `structuredContent.error`.
+
+### Other tool calls
+
+| Tool | Example arguments |
+| --- | --- |
+| `prewarm` | `{"count":2,"base":"origin/main"}` |
+| `acquire` | `{"branch":"docs/setup","session":"agent-43","sparse":["docs"]}` |
+| `expand` | `{"assignment":"<saved ID>","directories":["src","tests"]}` |
+| `review` | `{"revision":"HEAD","file":"README.md"}` |
+| `cache` | `{}` |
+| `storage` | `{"branch":"fix/login","incremental":true}` |
+| `optimize` | `{"preview":true,"all_hosts":true}` |
+| `move_worktree` | `{"branch":"fix/login","assignment":"<saved ID>","host":"aegis"}` |
+
+For `acquire`, use `"sparse":[]` for root files only or omit `sparse` for
+Git's default. It also accepts `base`, `warm` and `no_copy_on_write`.
+To expand fully, replace `directories` with `"all":true`. For a diff,
+pass `base` instead of `file` to `review`.
+
+`inspect`, `storage` and `optimize` accept `"all_hosts":true`. Both storage
+tools accept `"incremental":true`; `storage` also accepts `"refresh":true`
+instead. See the [CLI guide](cli.md) for options and SSH setup.
