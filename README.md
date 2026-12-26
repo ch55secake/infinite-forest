@@ -59,6 +59,32 @@ administrative directory. Other Git clients can still edit or switch branches.
 to acquire locked or missing checkouts. If the branch or checkout identity
 changes, inspect the live Git registration before retrying.
 
+## Keep checkouts ready
+
+Prepare worktrees before a burst of assignments. Run from a full checkout:
+
+```sh
+inforest prewarm --count 2
+inforest list
+path=$(inforest acquire feature/next --session agent-b)
+```
+
+`prewarm` tops up the pool to the requested count (default two) at `HEAD`.
+Use `--base origin/main` to prepare another revision. Add `--watch` to keep
+the command running in the foreground and refill every five seconds. Stop
+with Ctrl-C. `--json --watch` prints one object per change.
+
+The pool consists of ordinary detached Git worktrees. A full `acquire`
+automatically takes a clean slot under the same `--root` at the exact starting
+commit. If none matches, it creates a checkout as usual. `--sparse`,
+`--no-copy-on-write` and incoming handoffs bypass the pool. Use `acquire --warm`
+to clone Cargo caches at assignment time.
+
+The limit is eight slots per repository and root, including skipped slots.
+Locked, edited or out-of-date slots are left alone. Inspect skipped paths
+with Git; remove an unused clean slot with `git worktree remove <path>`.
+Once assigned, a checkout stays with its branch on release.
+
 ## Start small
 
 Linked worktrees already share Git history. New checkouts also use
@@ -227,8 +253,12 @@ inforest --json acquire feature/test --session agent-a
 
 `created` describes the checkout, not the branch. `cloned` counts files and
 their logical size cloned during this call, not physical space saved. Both
-counts are zero on reuse or when no files could be shared. `--warm` on creation
-adds `warm.cloned` with separate cache counts or `warm.cold` with the reason.
+counts are zero on reuse or when no files could be shared. On new and pooled
+checkouts, `--warm` adds `warm.cloned` with separate cache counts or
+`warm.cold` with the reason.
+A pool hit reports `prewarmed: true` and `created: false`. `prewarm` returns
+the revision, requested and created counts, and `ready` and `unavailable`
+paths. `list` marks pool members with `pooled: true`.
 
 `inforest --json list` returns
 `worktrees` with `path`, `branch` (short local name or `null`), `head`,
@@ -265,10 +295,11 @@ clients using `mcpServers`:
 4. Call `storage` with `{"branch":"feature/test"}` to measure the checkout.
 5. Call `release` with `{"assignment":"<saved ID>"}` when finished.
 
-`inspect`, `storage` and `optimize` accept `"all_hosts":true`. Both storage
-tools accept `"incremental":true`; `storage` also accepts `"refresh":true`
-instead. `acquire`
-accepts `"warm":true`. Use `cache` with `{}`, `review` with a `revision` and
+Call `prewarm` with `{}` or `{"count":2,"base":"origin/main"}` to top up
+the local pool once. `inspect`, `storage` and `optimize` accept
+`"all_hosts":true`. Both storage tools accept `"incremental":true`;
+`storage` also accepts `"refresh":true` instead. `acquire` accepts
+`"warm":true`. Use `cache` with `{}`, `review` with a `revision` and
 optional `file` or `base`, or `move_worktree` with `branch`, `assignment` and `host`.
 
 Tool failures set `isError` and return `structuredContent.error`. Disconnecting

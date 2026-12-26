@@ -54,6 +54,14 @@ enum Command {
     Move(workspace::Move),
     #[command(hide = true)]
     Receive,
+    /// Prepare a small pool of full, detached worktrees for future assignments.
+    Prewarm {
+        #[command(flatten)]
+        request: workspace::Prewarm,
+        /// Stay in the foreground and refill the pool every five seconds.
+        #[arg(long)]
+        watch: bool,
+    },
     /// Reserve a branch in an isolated worktree and print its location.
     Acquire(Acquire),
     /// Add directories to an assigned sparse worktree, or expand it with --all.
@@ -228,6 +236,8 @@ fn run(cli: Cli) -> Result<()> {
                         let mut flags = Vec::new();
                         if tree.primary {
                             flags.push("primary");
+                        } else if item.pooled {
+                            flags.push("pooled");
                         } else if item.managed {
                             flags.push(item.session.as_deref().unwrap_or("available"));
                         } else {
@@ -267,12 +277,48 @@ fn run(cli: Cli) -> Result<()> {
                 report.print(print_storage);
             }
         }
+        Command::Prewarm { request, watch } => {
+            let mut last = None;
+            loop {
+                let mut pool = workspaces.prewarm(&request)?;
+                if last.as_ref() != Some(&pool) {
+                    if cli.json {
+                        println!("{}", serde_json::to_string(&pool)?);
+                    } else {
+                        println!(
+                            "{} ready at {} ({} new)",
+                            pool.ready.len(),
+                            pool.head,
+                            pool.created
+                        );
+                        for path in &pool.ready {
+                            println!("{}", path.display());
+                        }
+                        for path in &pool.unavailable {
+                            eprintln!("Skipped: {}", path.display());
+                        }
+                        if pool.ready.len() < pool.requested {
+                            eprintln!("Pool limit reached. Inspect skipped checkouts with Git.");
+                        }
+                    }
+                }
+                if !watch {
+                    break;
+                }
+                pool.created = 0;
+                last = Some(pool);
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        }
         Command::Acquire(request) => {
             let claim = workspaces.acquire(request)?;
             if cli.json {
                 println!("{}", serde_json::to_string(&claim)?);
             } else {
                 println!("{}", claim.path.display());
+                if claim.prewarmed {
+                    eprintln!("Assigned a prewarmed checkout.");
+                }
                 match claim.warm {
                     Some(cache::Warm::Cloned(stats)) => eprintln!(
                         "Cargo cache: {} files ({} logical)",

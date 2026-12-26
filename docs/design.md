@@ -35,6 +35,22 @@ Inventory, storage and SSH queries use up to four workers per request. Return
 rows in Git order and remote hosts in alias order, regardless of which finishes
 first. Assignment changes still take the repository lock.
 
+## Prewarmed worktrees
+
+Prepare detached Git worktrees under the selected root using normal
+copy-on-write creation. A separate marker in the linked Git directory binds
+each slot to its original path, device, inode and commit. Count unavailable
+slots toward the per-root limit. Refill on request or from a foreground
+watcher, never during acquisition.
+
+Use the same repository lock for top-up and assignment. Resolve the starting
+commit as for a new branch checkout. Require a matching detached, full,
+unlocked slot with no active Git operation, hidden index entries, submodules,
+local changes or ignored files. Switch branches with Git, recheck the
+registration after hooks and retire the marker before recording the writer.
+External worktrees and released branches cannot become slots. Never reset or
+clean an unsuitable worktree.
+
 ## Small checkouts
 
 For a sparse request, validate directories at the selected commit, register

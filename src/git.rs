@@ -52,6 +52,12 @@ pub struct Repository {
     common: PathBuf,
 }
 
+pub struct Target<'a> {
+    pub head: String,
+    branch: Option<&'a str>,
+    create: bool,
+}
+
 pub(crate) fn git(directory: &Path) -> Command {
     let mut cmd = Command::new("git");
     // A hook or an agent may have inherited a different worktree's environment.
@@ -137,6 +143,25 @@ pub fn checkout(path: &Path) -> Result<Checkout> {
     Ok(Checkout::Sparse {
         directories: list.lines().map(String::from).collect(),
     })
+}
+
+pub fn check_idle(admin: &Path) -> Result<()> {
+    for name in [
+        "index.lock",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "BISECT_START",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+    ] {
+        ensure!(
+            !admin.join(name).try_exists()?,
+            "finish the Git operation in progress"
+        );
+    }
+    Ok(())
 }
 
 pub fn check_directories(path: &Path, revision: &str, directories: &[String]) -> Result<()> {
@@ -321,20 +346,62 @@ impl Repository {
         Ok(self.common.clone())
     }
 
+    // Resolve the same exact starting commit for a new or prewarmed checkout.
+    pub fn target<'a>(&self, branch: Option<&'a str>, base: Option<&str>) -> Result<Target<'a>> {
+        let mut start = base.unwrap_or("HEAD").to_owned();
+        let mut create = false;
+        if let Some(branch) = branch {
+            let name = output(git(&self.directory).args(["check-ref-format", "--branch", branch]))?;
+            ensure!(name == branch, "expected a literal branch name");
+            let reference = format!("refs/heads/{branch}");
+            let exists = git(&self.directory)
+                .args(["show-ref", "--verify", "--quiet", &reference])
+                .output()?;
+            match exists.status.code() {
+                Some(0) => {
+                    ensure!(
+                        base.is_none(),
+                        "branch {branch} already exists; omit --base"
+                    );
+                    start = reference;
+                }
+                Some(1) => create = true,
+                _ => bail!("could not check local branch {branch}"),
+            }
+        }
+        let head = output(git(&self.directory).args([
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{start}^{{commit}}"),
+        ]))?;
+        Ok(Target {
+            head,
+            branch,
+            create,
+        })
+    }
+
+    pub fn attach(&self, target: &Target, path: &Path) -> Result<Worktree> {
+        let branch = target.branch.context("expected a branch")?;
+        let mut switch = git(path);
+        switch.args(["switch", "--no-guess"]);
+        if target.create {
+            switch.args(["--no-track", "-c", branch, &target.head]);
+        } else {
+            switch.arg(branch);
+        }
+        output(&mut switch)?;
+        self.added_tree(target, path)
+    }
+
     pub fn add(
         &self,
-        branch: &str,
-        base: Option<&str>,
+        target: &Target,
         destination: &Path,
         sparse: Option<&[String]>,
         copy_on_write: bool,
     ) -> Result<(Worktree, Cloned)> {
-        let name = output(git(&self.directory).args(["check-ref-format", "--branch", branch]))?;
-        ensure!(name == branch, "expected a literal branch name");
-        let reference = format!("refs/heads/{branch}");
-        let exists = git(&self.directory)
-            .args(["show-ref", "--verify", "--quiet", &reference])
-            .output()?;
         let mut add = git(&self.directory);
         add.args(["worktree", "add"]);
         let seed = if copy_on_write {
@@ -345,60 +412,50 @@ impl Repository {
         if sparse.is_some() || seed.is_some() {
             add.arg("--no-checkout");
         }
-        let start = match exists.status.code() {
-            Some(0) => {
-                ensure!(
-                    base.is_none(),
-                    "branch {branch} already exists; omit --base"
-                );
-                add.arg("--").arg(destination).arg(branch);
-                reference
-            }
-            Some(1) => {
-                let start = base.unwrap_or("HEAD");
-                add.args(["--no-track", "-b", branch, "--"])
-                    .arg(destination);
-                start.to_owned()
-            }
-            _ => bail!("could not check local branch {branch}"),
-        };
-        let oid = output(git(&self.directory).args([
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{start}^{{commit}}"),
-        ]))?;
         if let Some(directories) = sparse {
-            check_directories(&self.directory, &oid, directories)?;
+            check_directories(&self.directory, &target.head, directories)?;
         }
-        if !exists.status.success() {
-            add.arg(&oid);
+        match target.branch {
+            Some(branch) if target.create => {
+                add.args(["--no-track", "-b", branch, "--"])
+                    .arg(destination)
+                    .arg(&target.head);
+            }
+            Some(branch) => {
+                add.arg("--").arg(destination).arg(branch);
+            }
+            None => {
+                add.args(["--detach", "--"])
+                    .arg(destination)
+                    .arg(&target.head);
+            }
         }
         output(&mut add)?;
-        let tree = self.added_tree(branch, &oid, destination)?;
+        let tree = self.added_tree(target, destination)?;
         if sparse.is_none() && seed.is_none() {
             return Ok((tree, Cloned::default()));
         }
         self.admin(destination)?;
-        let cloned = populate(self, destination, &oid, sparse, seed).with_context(|| {
-            format!(
-                "could not populate {}; inspect it with Git",
-                destination.display()
-            )
-        })?;
+        let cloned =
+            populate(self, destination, &target.head, sparse, seed).with_context(|| {
+                format!(
+                    "could not populate {}; inspect it with Git",
+                    destination.display()
+                )
+            })?;
         // Filters and post-checkout hooks can change the live registration.
-        Ok((self.added_tree(branch, &oid, destination)?, cloned))
+        Ok((self.added_tree(target, destination)?, cloned))
     }
 
-    fn added_tree(&self, branch: &str, oid: &str, destination: &Path) -> Result<Worktree> {
+    fn added_tree(&self, target: &Target, destination: &Path) -> Result<Worktree> {
         let tree = self
             .worktrees()?
             .into_iter()
             .find(|tree| tree.path == destination)
             .context("Git did not register the new worktree at the requested path")?;
         ensure!(
-            tree.branch.as_deref() == Some(branch)
-                && tree.head.as_deref() == Some(oid)
+            tree.branch.as_deref() == target.branch
+                && tree.head.as_ref() == Some(&target.head)
                 && !tree.primary
                 && !tree.locked
                 && !tree.missing

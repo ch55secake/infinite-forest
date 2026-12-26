@@ -84,6 +84,17 @@ impl Server {
     }
 
     #[tool(
+        description = "Top up the pool of full, detached worktrees for future assignments at a commit. Defaults to two at HEAD."
+    )]
+    async fn prewarm(
+        &self,
+        Parameters(request): Parameters<crate::workspace::Prewarm>,
+    ) -> CallToolResult {
+        let repo = self.0.clone();
+        respond(move || repo.prewarm(&request)).await
+    }
+
+    #[tool(
         description = "Measure files in Git worktrees without modifying them. Optionally filter by branch. Allocated bytes can include shared blocks and are not reclaimable-space estimates."
     )]
     async fn storage(&self, Parameters(request): Parameters<Storage>) -> CallToolResult {

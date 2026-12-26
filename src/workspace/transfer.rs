@@ -13,7 +13,7 @@ use tempfile::tempfile;
 use super::{Acquire, Inventory, Workspaces};
 use crate::{
     fleet::Config,
-    git::{Checkout, bytes, checkout, git, output},
+    git::{Checkout, bytes, check_idle, checkout, git, output},
 };
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
@@ -60,20 +60,7 @@ fn oid(value: &str) -> bool {
 // A second capture after transport detects edits by non-cooperating clients.
 fn capture(path: &Path) -> Result<State> {
     let admin = PathBuf::from(output(git(path).args(["rev-parse", "--absolute-git-dir"]))?);
-    for name in [
-        "MERGE_HEAD",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-        "BISECT_START",
-        "rebase-merge",
-        "rebase-apply",
-        "sequencer",
-    ] {
-        ensure!(
-            !admin.join(name).try_exists()?,
-            "finish the Git operation in progress before moving"
-        );
-    }
+    check_idle(&admin)?;
     let head = output(git(path).args(["rev-parse", "HEAD"]))?;
     match checkout(path)? {
         Checkout::Patterns => anyhow::bail!("custom sparse patterns cannot be moved"),
