@@ -238,12 +238,16 @@ impl Repository {
 
     // All clients of all linked checkouts contend on the same advisory lock.
     pub fn lock(&self) -> Result<File> {
-        let file = File::options()
-            .create(true)
-            .append(true)
-            .open(self.common.join("infinite-forest.lock"))?;
+        let file = self.lock_file()?;
         file.lock()?;
         Ok(file)
+    }
+
+    pub fn lock_file(&self) -> Result<File> {
+        Ok(File::options()
+            .create(true)
+            .append(true)
+            .open(self.common.join("infinite-forest.lock"))?)
     }
 
     pub fn worktrees(&self) -> Result<Vec<Worktree>> {

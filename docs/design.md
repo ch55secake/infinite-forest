@@ -80,6 +80,14 @@ errors local to that host. Budgets use allocated bytes and filesystem free
 space. Candidate selection is advisory: exclude assigned, externally owned,
 locked, incomplete and unknown-activity checkouts.
 
+For a handoff, capture the index and working tree as separate Git trees via
+a temporary index. Send a Git pack relative to a shared ancestor, excluding
+ignored build data. The receiver creates a new registered checkout, restores
+the working tree before the staged tree, verifies both, then assigns it.
+The source verifies its own identity and contents again before releasing.
+A lost acknowledgement can be retried only for the same source assignment
+and unchanged destination. The original registration and files remain.
+
 ## Storage report
 
 The on-demand scan uses Git's index and ignore rules plus filesystem metadata.

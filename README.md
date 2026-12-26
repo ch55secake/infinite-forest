@@ -151,7 +151,7 @@ Allocated blocks may be shared by copy-on-write clones, so they don't tell
 you how much space deleting a file would free. Unavailable checkouts have
 `usage: null` and an `error`. See the [measurement details](docs/design.md#storage-report).
 
-## Monitor machines
+## Monitor machines and move a task
 
 Each repository can have its own SSH destinations and storage limits. On
 each machine put its settings in `infinite-forest-hosts.json` under the
@@ -180,6 +180,22 @@ inforest optimize --preview --min-free-gib 30 --budget-gib 80
 free-space limit. `optimize` ranks idle, managed Cargo caches for review.
 It never deletes files. Unreachable machines report an error alongside the
 other results. Limits apply per volume on each machine.
+
+Stop editing before handing off an assigned branch:
+
+```sh
+inforest move feature/test --host aegis --assignment "$assignment"
+```
+
+The destination needs a clone with shared history and a free branch name.
+This sends local commits, staged and unstaged changes, and **all nonignored
+untracked files** via SSH. Ignored caches stay local. Clean sparse checkouts
+keep their selection; expand modified ones first. Resolve conflicts, submodules
+or special index entries before moving. Git filters apply as on checkout.
+
+Use the returned path and assignment on the destination. The original files
+stay in place. The local assignment ends after verification. If the connection
+drops, retry the identical command before editing either copy.
 
 ## JSON for scripts
 
@@ -241,7 +257,7 @@ clients using `mcpServers`:
 
 `inspect`, `storage` and `optimize` accept `"all_hosts":true`. `acquire`
 accepts `"warm":true`. Use `cache` with `{}`, `review` with a `revision` and
-optional `file` or `base`.
+optional `file` or `base`, or `move_worktree` with `branch`, `assignment` and `host`.
 
 Tool failures set `isError` and return `structuredContent.error`. Disconnecting
 does not release an assignment. Retry `acquire` with the original arguments
