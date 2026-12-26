@@ -15,7 +15,7 @@ use rustix::fs::{CWD, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with}
 use serde::Serialize;
 use tempfile::TempDir;
 
-use super::{Repository, bytes, git, output};
+use super::{Repository, Worktree, bytes, git, output};
 use crate::parallel;
 
 #[derive(Default, Serialize)]
@@ -41,6 +41,57 @@ struct Snapshot<'a> {
     path: &'a Path,
     blob: &'a [u8],
     size: u64,
+}
+
+struct Donor<'a> {
+    path: PathBuf,
+    dir: File,
+    entries: Vec<&'a [u8]>,
+}
+
+// Only retain references into the target index. Donor indexes and working
+// diffs can be discarded as soon as each probe finishes.
+fn probe<'a>(
+    repo: &Repository,
+    tree: &Worktree,
+    device: u64,
+    wanted: &HashSet<&'a [u8]>,
+    minimum: usize,
+) -> Option<Donor<'a>> {
+    repo.verify(tree).ok()?;
+    let dir = File::open(&tree.path).ok()?;
+    if dir.metadata().ok()?.dev() != device {
+        return None;
+    }
+    let index = bytes(git(&tree.path).args(INDEX)).ok()?;
+    let mut entries: Vec<_> = index
+        .split(|&b| b == 0)
+        .filter_map(|line| wanted.get(line).copied())
+        .collect();
+    if entries.len() <= minimum {
+        return None;
+    }
+    let dirty = bytes(git(&tree.path).args([
+        "diff-files",
+        "--name-only",
+        "-z",
+        "--no-ext-diff",
+        "--",
+        RAW,
+    ]))
+    .ok()?;
+    let dirty: HashSet<_> = dirty.split(|&b| b == 0).collect();
+    entries.retain(|entry| {
+        entry
+            .splitn(2, |&b| b == b'\t')
+            .nth(1)
+            .is_some_and(|name| !dirty.contains(name))
+    });
+    (entries.len() > minimum).then(|| Donor {
+        path: tree.path.clone(),
+        dir,
+        entries,
+    })
 }
 
 impl Seed {
@@ -70,7 +121,7 @@ impl Seed {
         })
     }
 
-    pub fn install(self, repo: &Repository, destination: &Path) -> Result<Cloned> {
+    pub fn install(self, repo: &Repository, destination: &Path, oid: &str) -> Result<Cloned> {
         let mut cloned = Cloned::default();
         let crlf =
             output(git(destination).args(["config", "--bool", "--default=false", "core.autocrlf"]));
@@ -91,62 +142,34 @@ impl Seed {
         let target = File::open(destination)?;
         let device = target.metadata()?.dev();
         let mut trees = repo.worktrees()?;
-        trees.sort_by_key(|t| t.path != self.caller);
-        let mut best = Vec::new();
-        let mut donor = None;
-        for tree in trees {
-            if tree.path == destination || tree.locked || repo.verify(&tree).is_err() {
-                continue;
+        trees.retain(|tree| tree.path != destination && !tree.locked);
+        trees.sort_by_key(|t| (t.path != self.caller, t.head.as_deref() != Some(oid)));
+        let Some((first, rest)) = trees.split_first() else {
+            return Ok(cloned);
+        };
+        // A clean caller usually covers the entire target. Only fan out on a
+        // miss, and keep the earlier donor on ties regardless of finish order.
+        let mut best = probe(repo, first, device, &wanted, 0);
+        for batch in rest.chunks(parallel::WORKERS) {
+            let minimum = best.as_ref().map_or(0, |d| d.entries.len());
+            if minimum == wanted.len() {
+                break;
             }
-            let Ok(dir) = File::open(&tree.path) else {
-                continue;
-            };
-            if dir.metadata()?.dev() != device {
-                continue;
-            }
-            let Ok(index) = bytes(git(&tree.path).args(INDEX)) else {
-                continue;
-            };
-            let matches: Vec<_> = index
-                .split(|&b| b == 0)
-                .filter_map(|line| wanted.get(line).copied())
-                .collect();
-            if matches.len() <= best.len() {
-                continue;
-            }
-            let Ok(dirty) = bytes(git(&tree.path).args([
-                "diff-files",
-                "--name-only",
-                "-z",
-                "--no-ext-diff",
-                "--",
-                RAW,
-            ])) else {
-                continue;
-            };
-            let dirty: HashSet<_> = dirty.split(|&b| b == 0).collect();
-            let matches: Vec<_> = matches
-                .into_iter()
-                .filter(|entry| {
-                    entry
-                        .splitn(2, |&b| b == b'\t')
-                        .nth(1)
-                        .is_some_and(|name| !dirty.contains(name))
-                })
-                .collect();
-            if matches.len() > best.len() {
-                donor = Some((tree.path, dir));
-                best = matches;
-                if best.len() == wanted.len() {
-                    break;
+            let probes = parallel::map(batch, |tree| probe(repo, tree, device, &wanted, minimum));
+            for donor in probes.into_iter().flatten() {
+                if best
+                    .as_ref()
+                    .is_none_or(|d| donor.entries.len() > d.entries.len())
+                {
+                    best = Some(donor);
                 }
             }
         }
-        let Some((source_path, source)) = donor else {
+        let Some(donor) = best else {
             return Ok(cloned);
         };
-        let batches = parallel::map(best.chunks(BATCH).enumerate(), |(i, entries)| {
-            self.install_batch(&source, &target, destination, i * BATCH, entries)
+        let batches = parallel::map(donor.entries.chunks(BATCH).enumerate(), |(i, entries)| {
+            self.install_batch(&donor.dir, &target, destination, i * BATCH, entries)
         });
         for batch in batches {
             let (files, bytes) = batch?;
@@ -154,7 +177,7 @@ impl Seed {
             cloned.logical_bytes += bytes;
         }
         if cloned.files > 0 {
-            cloned.source = Some(source_path);
+            cloned.source = Some(donor.path);
         }
         Ok(cloned)
     }

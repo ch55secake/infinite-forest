@@ -73,8 +73,10 @@ assignment lock: avoid editing excluded paths during expansion.
 
 Probe native cloning under the worktree root before opting into `--no-checkout`.
 Rank available registrations on that volume by matching index records,
-excluding known working changes. Try the caller first and stop at a perfect
-match. Sharing is local to the filesystem.
+excluding known working changes. Try the caller first. On a miss, prefer
+checkouts at the target commit and probe up to four at a time. Keep the first
+equally good match and stop after a batch finds a perfect match. Sharing is
+local to the filesystem.
 
 Load the target index with `read-tree -m`, then apply skip-worktree bits with
 `read-tree -mu` on the same commit. Match regular files by raw path, mode
