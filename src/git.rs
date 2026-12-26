@@ -7,12 +7,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub(crate) mod cow;
 pub use cow::Cloned;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Worktree {
     pub path: PathBuf,
     pub head: Option<String>,
@@ -24,7 +24,7 @@ pub struct Worktree {
     pub prunable: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum Checkout {
     Full,

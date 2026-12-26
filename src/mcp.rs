@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::workspace::{Acquire, Expand, Release, Workspaces};
 use crate::{
     cache,
+    fleet::List,
     review::Review,
     storage::{Optimize, Storage},
 };
@@ -47,9 +48,9 @@ impl Server {
     #[tool(
         description = "List this repository's Git worktrees, including checkouts created by other tools."
     )]
-    async fn inspect(&self) -> CallToolResult {
+    async fn inspect(&self, Parameters(request): Parameters<List>) -> CallToolResult {
         let repo = self.0.clone();
-        respond(move || repo.inspect()).await
+        respond(move || repo.inspect(request)).await
     }
 
     #[tool(description = "Read a committed file, list a tree or show a diff without a checkout.")]

@@ -22,17 +22,21 @@ mod private;
 #[serde(deny_unknown_fields)]
 pub struct Storage {
     /// Restrict the scan to a local branch (default: all registered worktrees).
-    branch: Option<String>,
+    pub branch: Option<String>,
+    /// Include configured SSH hosts.
+    #[arg(long)]
+    #[serde(default)]
+    pub all_hosts: bool,
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, Deserialize, Default)]
 pub struct Report {
     pub worktrees: Vec<Row>,
     pub total: Size,
     pub volumes: BTreeMap<u64, Volume>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Row {
     #[serde(flatten)]
     pub tree: Worktree,
@@ -41,7 +45,7 @@ pub struct Row {
     pub device: Option<u64>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Volume {
     pub free_bytes: u64,
     pub allocated_bytes: u64,
@@ -59,6 +63,10 @@ pub struct Optimize {
     #[arg(long)]
     #[serde(default)]
     pub preview: bool,
+    /// Evaluate each configured machine using its own limits.
+    #[arg(long)]
+    #[serde(default)]
+    pub all_hosts: bool,
     /// Override the allocated workspace budget per volume.
     #[arg(long)]
     pub budget_gib: Option<u64>,
@@ -67,14 +75,14 @@ pub struct Optimize {
     pub min_free_gib: Option<u64>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Preview {
     pub volumes: BTreeMap<u64, Volume>,
     pub candidates: Vec<Candidate>,
     pub unavailable: Vec<PathBuf>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Candidate {
     pub path: PathBuf,
     pub device: u64,
@@ -146,7 +154,7 @@ pub fn preview(repo: &Repository, inventory: Inventory, request: &Optimize) -> R
     })
 }
 
-#[derive(Serialize, Clone, Copy)]
+#[derive(Serialize, Deserialize, Clone, Copy)]
 pub struct Size {
     pub files: u64,
     pub logical_bytes: u64,
@@ -177,7 +185,7 @@ impl Size {
     }
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Usage {
     pub total: Size,
     pub tracked: Size,
@@ -189,7 +197,7 @@ pub struct Usage {
     pub skipped: u64,
 }
 
-#[derive(Default, Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Default, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Activity {
     NoLockObserved,
@@ -370,7 +378,10 @@ fn measure(root: &Path, device: u64, seen: &mut HashSet<Inode>, total: &mut Size
 pub fn report(repo: &Repository, request: &Storage) -> Result<Report> {
     let config = Config::load(repo)?;
     let report = scan(repo, request.branch.as_deref(), &config)?;
-    ensure!(!report.worktrees.is_empty(), "no checkout for that branch");
+    ensure!(
+        request.all_hosts || !report.worktrees.is_empty(),
+        "no checkout for that branch"
+    );
     Ok(report)
 }
 
