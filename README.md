@@ -151,6 +151,16 @@ Allocated blocks may be shared by copy-on-write clones, so they don't tell
 you how much space deleting a file would free. Unavailable checkouts have
 `usage: null` and an `error`. See the [measurement details](docs/design.md#storage-report).
 
+For repeated scans, use `inforest storage --incremental` or
+`inforest optimize --preview --incremental`. These commands reuse private-byte
+estimates for unchanged files for up to 60 seconds. `reused_files` shows how
+many estimates came from the cache. File lists, Git classifications, allocated
+sizes, free space and Cargo locks are always checked live.
+
+Editing another clone can change a file's private bytes without changing its
+metadata. Use `inforest storage --refresh` to replace the cached estimates
+immediately. Plain `storage` and `optimize` bypass the cache.
+
 ## Monitor machines and move a task
 
 Each repository can have its own SSH destinations and storage limits. On
@@ -255,7 +265,9 @@ clients using `mcpServers`:
 4. Call `storage` with `{"branch":"feature/test"}` to measure the checkout.
 5. Call `release` with `{"assignment":"<saved ID>"}` when finished.
 
-`inspect`, `storage` and `optimize` accept `"all_hosts":true`. `acquire`
+`inspect`, `storage` and `optimize` accept `"all_hosts":true`. Both storage
+tools accept `"incremental":true`; `storage` also accepts `"refresh":true`
+instead. `acquire`
 accepts `"warm":true`. Use `cache` with `{}`, `review` with a `revision` and
 optional `file` or `base`, or `move_worktree` with `branch`, `assignment` and `host`.
 

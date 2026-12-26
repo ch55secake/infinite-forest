@@ -241,6 +241,58 @@ fn warm_build_is_independent_and_skips_busy_or_incompatible_sources() {
 }
 
 #[test]
+fn incremental_scans_reuse_only_unchanged_samples_and_check_live_state() {
+    let repo = Repo::new();
+    fs::write(repo.main.join(".gitignore"), "/target/\n").unwrap();
+    repo.commit();
+    let claim = repo.run(ACQUIRE);
+    let path = Path::new(claim["path"].as_str().unwrap());
+    let profile = path.join("target/debug");
+    fs::create_dir_all(profile.join("deps")).unwrap();
+    fs::create_dir(profile.join(".fingerprint")).unwrap();
+    fs::write(profile.join("deps/cache"), b"cache").unwrap();
+    let lock = fs::File::create(profile.join(".cargo-lock")).unwrap();
+    let scan = |flag| repo.run(&["storage", "feature/test", flag])["worktrees"][0]["usage"].clone();
+    let first = scan("--incremental");
+    assert_eq!(first["reused_files"], 0);
+    assert_eq!(first["total"]["files"], 4);
+    let next = scan("--incremental");
+    assert_eq!(next["reused_files"], 4);
+    assert_eq!(next["total"], first["total"]);
+
+    fs::write(path.join("tracked"), "resized file").unwrap();
+    fs::write(path.join("local"), "data").unwrap();
+    fs::hard_link(path.join("local"), path.join("alias")).unwrap();
+    lock.lock().unwrap();
+    let edited = scan("--incremental");
+    assert_eq!(edited["reused_files"], 3);
+    assert_eq!(edited["total"]["files"], 5);
+    assert_eq!(edited["cargo_activity"], "locked");
+    assert_eq!(
+        edited["total"],
+        repo.run(&["storage", "feature/test"])["total"]
+    );
+    git(path, &["add", "local"]);
+    fs::remove_file(profile.join("deps/cache")).unwrap();
+    let reclassified = scan("--incremental");
+    assert_eq!(reclassified["tracked"]["files"], 3);
+    assert_eq!(reclassified["untracked"]["files"], 0);
+    assert_eq!(reclassified["cargo_cache"]["files"], 0);
+    assert_eq!(reclassified["reused_files"], 4);
+    assert_eq!(scan("--refresh")["reused_files"], 0);
+    assert_eq!(repo.run(&["optimize", "--incremental"])["reused_files"], 4);
+    repo.reject(&["storage", "--incremental", "--refresh"]);
+
+    let admin = git(path, &["rev-parse", "--absolute-git-dir"]);
+    let saved = Path::new(admin.trim()).join("infinite-forest-storage-v1.json");
+    fs::write(&saved, b"broken").unwrap();
+    assert_eq!(scan("--incremental")["reused_files"], 0);
+    assert_eq!(scan("--incremental")["reused_files"], 4);
+    repo.run(&["acquire", "another", "--session", "b"]);
+    assert_eq!(scan("--incremental")["reused_files"], 0);
+}
+
+#[test]
 fn budget_preview_ignores_assignments_and_locked_profiles_and_preserves_files() {
     let repo = Repo::new();
     fs::write(repo.main.join(".gitignore"), "/target/\n").unwrap();

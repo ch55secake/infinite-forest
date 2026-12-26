@@ -15,6 +15,7 @@ use crate::fleet::Config;
 use crate::git::{self, Repository, Worktree};
 use crate::{cache, parallel, workspace};
 
+mod incremental;
 mod private;
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
@@ -26,6 +27,14 @@ pub struct Storage {
     #[arg(long)]
     #[serde(default)]
     pub all_hosts: bool,
+    /// Reuse recent private-byte estimates for unchanged files.
+    #[arg(long)]
+    #[serde(default)]
+    pub incremental: bool,
+    /// Remeasure all files and replace the incremental cache.
+    #[arg(long)]
+    #[serde(default)]
+    pub refresh: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -66,6 +75,10 @@ pub struct Optimize {
     #[arg(long)]
     #[serde(default)]
     pub all_hosts: bool,
+    /// Reuse recent private-byte estimates for unchanged files.
+    #[arg(long)]
+    #[serde(default)]
+    pub incremental: bool,
     /// Override the allocated workspace budget per volume.
     #[arg(long)]
     pub budget_gib: Option<u64>,
@@ -79,6 +92,8 @@ pub struct Preview {
     pub volumes: BTreeMap<u64, Volume>,
     pub candidates: Vec<Candidate>,
     pub unavailable: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reused_files: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -108,7 +123,8 @@ pub fn preview(repo: &Repository, request: &Optimize) -> Result<Preview> {
     let mut config = Config::load(repo)?;
     config.budget_gib = request.budget_gib.or(config.budget_gib);
     config.min_free_gib = request.min_free_gib.or(config.min_free_gib);
-    let report = scan(repo, None, &config)?;
+    let report = scan(repo, None, &config, request.incremental, false)?;
+    let mut reused = 0;
     let mut candidates = Vec::new();
     let mut unavailable = Vec::new();
     for row in report.worktrees {
@@ -116,6 +132,7 @@ pub fn preview(repo: &Repository, request: &Optimize) -> Result<Preview> {
             unavailable.push(row.tree.path);
             continue;
         };
+        reused += usage.reused_files.unwrap_or_default();
         if usage.cargo_cache.files == 0
             || usage.cargo_activity != Activity::NoLockObserved
             || usage.skipped > 0
@@ -145,6 +162,7 @@ pub fn preview(repo: &Repository, request: &Optimize) -> Result<Preview> {
         volumes: report.volumes,
         candidates,
         unavailable,
+        reused_files: request.incremental.then_some(reused),
     })
 }
 
@@ -175,7 +193,7 @@ impl Size {
         self.private_bytes = self
             .private_bytes
             .zip(other.private_bytes)
-            .map(|(a, b)| a + b);
+            .and_then(|(a, b)| a.checked_add(b));
     }
 }
 
@@ -189,6 +207,8 @@ pub struct Usage {
     pub cargo_artifacts: Size,
     pub cargo_activity: Activity,
     pub skipped: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reused_files: Option<u64>,
 }
 
 #[derive(Default, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -279,8 +299,7 @@ struct Measurement {
     links: HashMap<Inode, (Kind, Size)>,
 }
 
-fn measure(root: &Path) -> Result<Measurement> {
-    let device = root.metadata()?.dev();
+fn measure(root: &Path, device: u64, mut cache: Option<incremental::Cache>) -> Result<Measurement> {
     let fs = rustix::fs::statvfs(root)?;
     let tracked = git::files(root, &["--cached", "--sparse"])?;
     let ignored = git::files(
@@ -351,23 +370,27 @@ fn measure(root: &Path) -> Result<Measurement> {
             } else {
                 Kind::Untracked
             };
-            let size = Size {
+            let mut size = || Size {
                 files: 1,
                 logical_bytes: meta.len(),
                 allocated_bytes: meta.blocks() * 512,
-                private_bytes: private::bytes(&root.join(&path), &meta),
+                private_bytes: match &mut cache {
+                    Some(cache) => cache.bytes(root, &path, &meta),
+                    None => private::bytes(&root.join(&path), &meta),
+                },
             };
             if meta.nlink() > 1 {
                 let link = links
                     .entry((meta.dev(), meta.ino()))
-                    .or_insert((kind, size));
+                    .or_insert_with(|| (kind, size()));
                 link.0 = link.0.max(kind);
             } else {
-                usage.add(kind, size);
+                usage.add(kind, size());
             }
         }
     }
     usage.cargo_activity = locks.unwrap_or_default();
+    usage.reused_files = cache.map(incremental::Cache::finish);
     Ok(Measurement {
         device,
         free_bytes: fs.f_bavail.saturating_mul(fs.f_frsize),
@@ -377,8 +400,18 @@ fn measure(root: &Path) -> Result<Measurement> {
 }
 
 pub fn report(repo: &Repository, request: &Storage) -> Result<Report> {
+    ensure!(
+        !request.incremental || !request.refresh,
+        "choose incremental or refresh"
+    );
     let config = Config::load(repo)?;
-    let report = scan(repo, request.branch.as_deref(), &config)?;
+    let report = scan(
+        repo,
+        request.branch.as_deref(),
+        &config,
+        request.incremental,
+        request.refresh,
+    )?;
     ensure!(
         request.all_hosts || !report.worktrees.is_empty(),
         "no checkout for that branch"
@@ -386,15 +419,24 @@ pub fn report(repo: &Repository, request: &Storage) -> Result<Report> {
     Ok(report)
 }
 
-fn scan(repo: &Repository, branch: Option<&str>, config: &Config) -> Result<Report> {
+fn scan(
+    repo: &Repository,
+    branch: Option<&str>,
+    config: &Config,
+    incremental: bool,
+    refresh: bool,
+) -> Result<Report> {
     let mut trees = repo.worktrees()?;
     if let Some(branch) = branch {
         trees.retain(|tree| tree.branch.as_deref() == Some(branch));
     }
     let scans = parallel::map(trees, |tree| {
-        let scan = repo
-            .verify(&tree)
-            .and_then(|_| measure(&tree.path).context("cannot measure checkout"));
+        let scan = repo.verify(&tree).and_then(|admin| {
+            let root = tree.path.metadata()?;
+            let cache = (incremental || refresh)
+                .then(|| incremental::Cache::open(&admin, &root, repo.common(), refresh));
+            measure(&tree.path, root.dev(), cache).context("cannot measure checkout")
+        });
         (tree, scan)
     });
 

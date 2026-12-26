@@ -110,6 +110,15 @@ size or count unshared FIEMAP extents on XFS and Btrfs separately. An
 inconclusive file makes the corresponding private total unknown. A private
 byte count does not predict the space reclaimed by deleting one hard link.
 
+Incremental scans keep one disposable snapshot in each checkout's Git
+administrative directory. Match the filesystem, checkout inode, worktree
+registration directory timestamp and each file's inode, modification and
+change times, size, blocks, mode and link count. Only the private-size probe
+is reusable. Another clone can change extent sharing without touching the
+original, so reuse is opt-in and expires 60 seconds after the first sample.
+Replace snapshots atomically. Missing, unreadable or invalid snapshots
+fall back to live measurements.
+
 For ignored files, look for a Cargo lock alongside compiler outputs and
 fingerprints. Recognize both `deps` and `.fingerprint` and Cargo 1.100's
 `build/<package>/<unit>/out` and `fingerprint` pairs. Exclude build-script

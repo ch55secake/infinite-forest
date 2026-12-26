@@ -772,6 +772,17 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
         storage["structuredContent"]["worktrees"],
         repo.run(&["storage", "feature/test"])["worktrees"]
     );
+    let args = json!({"branch":"feature/test","incremental":true});
+    let first = call(13, "storage", args.clone());
+    let again = call(14, "storage", args);
+    assert_eq!(
+        first["structuredContent"]["worktrees"][0]["usage"]["reused_files"],
+        0
+    );
+    assert_eq!(
+        again["structuredContent"]["worktrees"][0]["usage"]["reused_files"],
+        storage["structuredContent"]["total"]["files"]
+    );
     assert_eq!(
         call(10, "review", json!({"file":"tracked"}))["structuredContent"]["content"],
         "original"

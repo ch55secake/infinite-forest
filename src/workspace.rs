@@ -201,6 +201,12 @@ impl Workspaces {
 
     pub fn storage(&self, request: Storage) -> Result<Scope<Report>> {
         let mut args = vec!["storage"];
+        if request.incremental {
+            args.push("--incremental");
+        }
+        if request.refresh {
+            args.push("--refresh");
+        }
         if let Some(branch) = request.branch.as_deref() {
             args.extend(["--", branch]);
         }
@@ -216,6 +222,9 @@ impl Workspaces {
         let budget = request.budget_gib.map(|n| n.to_string());
         let free = request.min_free_gib.map(|n| n.to_string());
         let mut args = vec!["optimize", "--preview"];
+        if request.incremental {
+            args.push("--incremental");
+        }
         if let Some(value) = budget.as_deref() {
             args.extend(["--budget-gib", value]);
         }
