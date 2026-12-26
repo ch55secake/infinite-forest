@@ -197,6 +197,33 @@ fn copy_on_write_isolates_edits_and_never_seeds_local_changes() {
 }
 
 #[test]
+fn large_checkouts_verify_snapshots_across_shared_parent_directories() {
+    let repo = Repo::new();
+    fs::create_dir_all(repo.main.join("src/common")).unwrap();
+    let mut files = vec![String::from(".gitignore"), String::from("tracked")];
+    for i in 0..540 {
+        let name = format!("src/common/file {i:03}");
+        fs::write(repo.main.join(&name), format!("version {i}")).unwrap();
+        files.push(name);
+    }
+    repo.commit();
+    let changed = "src/common/file 432";
+    git(&repo.main, &["update-index", "--assume-unchanged", changed]);
+    fs::write(repo.main.join(changed), "local edits").unwrap();
+
+    let claim = repo.run(ACQUIRE);
+    let path = Path::new(claim["path"].as_str().unwrap());
+    let expected: Vec<_> = files
+        .iter()
+        .map(String::as_str)
+        .filter(|&name| name != changed)
+        .collect();
+    repo.assert_cloned(&claim, &expected);
+    assert_eq!(fs::read(path.join(changed)).unwrap(), b"version 432");
+    assert!(git(path, &["status", "--porcelain"]).is_empty());
+}
+
+#[test]
 fn copy_on_write_respects_the_requested_tree_filters_links_and_hooks() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -463,6 +490,11 @@ fn storage_measures_materialized_files_and_deduplicates_links_across_checkouts()
     assert_eq!(
         report["total"]["files"],
         initial["total"]["files"].as_u64().unwrap() + 3
+    );
+    let device = report["worktrees"][0]["device"].to_string();
+    assert_eq!(
+        report["volumes"][device]["allocated_bytes"],
+        report["total"]["allocated_bytes"]
     );
     assert_eq!(git(path, &["status", "--porcelain", "--ignored"]), before);
     repo.reject(&["storage", "absent"]);

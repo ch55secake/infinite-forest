@@ -31,6 +31,10 @@ never gives Infinite Forest ownership of a worktree.
 The standalone Rust CLI, `inforest`, and its local MCP adapter share the same
 operations. Keep this workflow usable offline.
 
+Inventory, storage and SSH queries use up to four workers per request. Return
+rows in Git order and remote hosts in alias order, regardless of which finishes
+first. Assignment changes still take the repository lock.
+
 ## Small checkouts
 
 For a sparse request, validate directories at the selected commit, register
@@ -58,7 +62,8 @@ Load the target index with `read-tree -m`, then apply skip-worktree bits with
 and blob ID in both indexes. Leave conversions, links and submodules to Git.
 An index match alone cannot rule out local edits. Clone to a private temporary
 directory with `fclonefileat` (macOS) or `FICLONE` (Linux), then hash the
-snapshot with Git without filters. Install only exact matches, without
+snapshot with Git without filters. Process independent batches in parallel,
+using unique temporary names. Install only exact matches, without
 overwriting existing paths. Never hard-link working files.
 
 Refresh the cloned entries and let `checkout-index` write the rest. This
@@ -77,8 +82,9 @@ fails. The package managers own their download stores; Nova owns its replicas.
 Read host aliases from the common Git directory, never from branch content.
 Run each inventory on its owning host using noninteractive SSH. Keep remote
 errors local to that host. Budgets use allocated bytes and filesystem free
-space. Candidate selection is advisory: exclude assigned, externally owned,
-locked, incomplete and unknown-activity checkouts.
+space. A preview uses the storage scan directly. Check live assignment records
+only for potential candidates. Exclude assigned, externally owned, locked,
+incomplete and unknown-activity checkouts.
 
 For a handoff, capture the index and working tree as separate Git trees via
 a temporary index. Send a Git pack relative to a shared ancestor, excluding

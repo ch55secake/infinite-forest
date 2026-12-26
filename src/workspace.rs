@@ -16,6 +16,7 @@ use crate::storage::{self, Optimize, Preview, Report, Storage};
 use crate::{
     cache,
     fleet::{List, Scope},
+    parallel,
     review::{self, Review, Reviewed},
 };
 
@@ -154,6 +155,14 @@ impl Record {
     }
 }
 
+pub(crate) fn idle(repo: &Repository, tree: &Worktree) -> Result<bool> {
+    // Check the live assignment after measuring a potential cache candidate.
+    let Ok(admin) = repo.verify(tree) else {
+        return Ok(false);
+    };
+    Ok(Record::load(tree, &admin)?.is_some_and(|record| record.writer.is_none()))
+}
+
 #[derive(Clone)]
 pub struct Workspaces {
     repo: Repository,
@@ -169,20 +178,21 @@ impl Workspaces {
     }
 
     fn inventory(&self) -> Result<Inventory> {
-        let mut worktrees = Vec::new();
-        for tree in self.repo.worktrees()? {
+        let entries = parallel::map(self.repo.worktrees()?, |tree| {
             let (record, checkout) = match self.repo.verify(&tree) {
                 Ok(admin) => (Record::load(&tree, &admin)?, git::checkout(&tree.path).ok()),
                 Err(_) => (None, None),
             };
-            worktrees.push(Entry {
+            Ok(Entry {
                 tree,
                 managed: record.is_some(),
                 session: record.and_then(|r| r.writer.map(|w| w.session)),
                 checkout,
-            });
-        }
-        Ok(Inventory { worktrees })
+            })
+        });
+        Ok(Inventory {
+            worktrees: entries.into_iter().collect::<Result<_>>()?,
+        })
     }
 
     pub fn inspect(&self, request: List) -> Result<Scope<Inventory>> {
@@ -212,7 +222,7 @@ impl Workspaces {
         if let Some(value) = free.as_deref() {
             args.extend(["--min-free-gib", value]);
         }
-        let preview = storage::preview(&self.repo, self.inventory()?, &request)?;
+        let preview = storage::preview(&self.repo, &request)?;
         Scope::collect(&self.repo, request.all_hosts, preview, &args)
     }
 
