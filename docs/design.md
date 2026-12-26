@@ -31,6 +31,41 @@ never gives Infinite Forest ownership of a worktree.
 The standalone Rust CLI, `inforest`, and its local MCP adapter share the same
 operations. Keep this workflow usable offline.
 
+## Small checkouts
+
+For a sparse request, validate directories at the selected commit, register
+with `git worktree add --no-checkout`, set the cone and sparse index, then
+populate the index and working files with `git read-tree -mu HEAD`. Git enables
+worktree-specific configuration and owns the selection. Read it live so a
+change made through Git is visible in `inspect`. A sparse checkout is still
+a normal branch and registration.
+
+Only the current assignment can expand an unlocked managed checkout.
+Expansion only adds directories or disables sparsity. Git can delete ignored
+files in other excluded directories when it reapplies a cone, so first check
+the boundary of the cone for local data. Other Git clients do not share the
+assignment lock: avoid editing excluded paths during expansion.
+
+## Storage report
+
+The on-demand scan uses Git's index and ignore rules plus filesystem metadata.
+It counts materialized files and symlinks, without following links. Git
+administration, directory overhead and the shared object store are outside
+the totals. Nested repositories, special files and entries that disappear
+during inspection contribute to `skipped`. A scan is a live sample.
+
+Sizes are file lengths and allocated 512-byte blocks. Deduplicate by device
+and inode, including across worktrees in the aggregate. Neither measurement
+establishes private bytes on filesystems with shared extents.
+
+For ignored files, a Cargo lock file alongside `.fingerprint` and `deps`
+identifies a possible Cargo profile. Estimate `cargo_cache` from `incremental`,
+`.fingerprint` and `deps`, and `cargo_artifacts` from top-level executables and
+libraries. A final artifact takes precedence over its hard link in `deps`.
+Other ignored data stays in `ignored`. A nonblocking shared lock probe reports
+`locked`, `no_lock_observed` or `unknown` for Cargo activity. An unlocked file
+does not establish that a build has stopped or that its output is disposable.
+
 ## Next milestones
 
 - **[Storage][1].** Measure checkout data separately from build output. Make

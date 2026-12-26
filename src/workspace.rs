@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
-use crate::git::{Repository, Worktree};
+use crate::git::{self, Checkout, Repository, Worktree};
+use crate::storage::{self, Report, Storage};
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +25,24 @@ pub struct Acquire {
     /// Starting revision for a new branch (default: HEAD).
     #[arg(long)]
     base: Option<String>,
+    /// Check out selected directories (repeatable). With no directories, start with root files only.
+    #[arg(long, num_args = 0..=1, value_name = "DIR")]
+    sparse: Option<Vec<String>>,
+}
+
+#[derive(Args, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Expand {
+    /// Assignment ID returned by acquire.
+    assignment: String,
+    /// Repository-relative directories to add to the checkout.
+    #[arg(value_name = "DIR")]
+    #[serde(default)]
+    directories: Vec<String>,
+    /// Materialize the full checkout instead of adding individual directories.
+    #[arg(long, conflicts_with = "directories")]
+    #[serde(default)]
+    all: bool,
 }
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
@@ -44,6 +63,7 @@ pub struct Entry {
     pub tree: Worktree,
     pub managed: bool,
     pub session: Option<String>,
+    pub checkout: Option<Checkout>,
 }
 
 #[derive(Serialize)]
@@ -53,6 +73,13 @@ pub struct Acquired {
     head: String,
     pub assignment: String,
     created: bool,
+    pub checkout: Checkout,
+}
+
+#[derive(Serialize)]
+pub struct Expanded {
+    pub path: PathBuf,
+    pub checkout: Checkout,
 }
 
 #[derive(Serialize)]
@@ -79,6 +106,24 @@ struct Record {
 const RECORD_FILE: &str = "infinite-forest-v1.json";
 
 impl Record {
+    fn load(tree: &Worktree, admin: &Path) -> Result<Option<Self>> {
+        let path = admin.join(RECORD_FILE);
+        if tree.primary || !path.try_exists()? {
+            return Ok(None);
+        }
+        let record: Self = serde_json::from_slice(&fs::read(&path)?)
+            .with_context(|| format!("invalid workspace record: {}", path.display()))?;
+        let metadata = tree.path.symlink_metadata()?;
+        if !metadata.is_dir()
+            || metadata.dev() != record.device
+            || metadata.ino() != record.inode
+            || tree.branch.as_ref() != Some(&record.branch)
+        {
+            return Ok(None);
+        }
+        Ok(Some(record))
+    }
+
     fn save(&self, admin: &Path) -> Result<()> {
         let mut temp = NamedTempFile::new_in(admin)?;
         serde_json::to_writer(&mut temp, self)?;
@@ -102,42 +147,25 @@ impl Workspaces {
         })
     }
 
-    fn record(&self, tree: &Worktree) -> Result<Option<(PathBuf, Record)>> {
-        if tree.primary || tree.prunable || tree.missing {
-            return Ok(None);
-        }
-        let Ok(admin) = self.repo.admin(&tree.path) else {
-            // An unverified registration is never available to claim.
-            return Ok(None);
-        };
-        let path = admin.join(RECORD_FILE);
-        if !path.try_exists()? {
-            return Ok(None);
-        }
-        let record: Record = serde_json::from_slice(&fs::read(&path)?)
-            .with_context(|| format!("invalid workspace record: {}", path.display()))?;
-        let metadata = tree.path.symlink_metadata()?;
-        if !metadata.is_dir()
-            || metadata.dev() != record.device
-            || metadata.ino() != record.inode
-            || tree.branch.as_ref() != Some(&record.branch)
-        {
-            return Ok(None);
-        }
-        Ok(Some((admin, record)))
-    }
-
     pub fn inspect(&self) -> Result<Inventory> {
         let mut worktrees = Vec::new();
         for tree in self.repo.worktrees()? {
-            let record = self.record(&tree)?;
+            let (record, checkout) = match self.repo.verify(&tree) {
+                Ok(admin) => (Record::load(&tree, &admin)?, git::checkout(&tree.path).ok()),
+                Err(_) => (None, None),
+            };
             worktrees.push(Entry {
                 tree,
                 managed: record.is_some(),
-                session: record.and_then(|(_, r)| r.writer.map(|w| w.session)),
+                session: record.and_then(|r| r.writer.map(|w| w.session)),
+                checkout,
             });
         }
         Ok(Inventory { worktrees })
+    }
+
+    pub fn storage(&self, request: Storage) -> Result<Report> {
+        storage::report(&self.repo, request)
     }
 
     fn destination(&self, branch: &str, trees: &[Worktree]) -> Result<PathBuf> {
@@ -179,6 +207,7 @@ impl Workspaces {
             branch,
             session,
             base,
+            sparse,
         } = request;
         ensure!(
             !session.trim().is_empty() && !session.contains(char::is_control),
@@ -200,7 +229,8 @@ impl Workspaces {
                 "locked or missing worktree: {}",
                 tree.path.display()
             );
-            let (admin, record) = self.record(tree)?.with_context(|| {
+            let admin = self.repo.verify(tree)?;
+            let record = Record::load(tree, &admin)?.with_context(|| {
                 format!(
                     "branch {branch} is already checked out at {} outside Infinite Forest's control",
                     tree.path.display()
@@ -209,7 +239,9 @@ impl Workspaces {
             (tree, admin, record)
         } else {
             let path = self.destination(&branch, &trees)?;
-            new_tree = self.repo.add(&branch, base.as_deref(), &path)?;
+            new_tree = self
+                .repo
+                .add(&branch, base.as_deref(), &path, sparse.as_deref())?;
             let admin = self.repo.admin(&path)?;
             let metadata = path.symlink_metadata()?;
             let record = Record {
@@ -221,6 +253,16 @@ impl Workspaces {
             (&new_tree, admin, record)
         };
         let head = tree.head.clone().context("checkout has no HEAD")?;
+        let checkout = git::checkout(&tree.path)?;
+        if let Some(directories) = &sparse {
+            if !created {
+                git::check_directories(&tree.path, "HEAD", directories)?;
+            }
+            ensure!(
+                checkout.covers(directories),
+                "checkout excludes requested directories; acquire without --sparse, then expand"
+            );
+        }
         let assignment = if let Some(writer) = record.writer.as_ref() {
             ensure!(
                 writer.session == session,
@@ -248,28 +290,48 @@ impl Workspaces {
             head,
             assignment,
             created,
+            checkout,
+        })
+    }
+
+    fn assigned(&self, assignment: &str) -> Result<(Worktree, PathBuf, Record)> {
+        for tree in self.repo.worktrees()? {
+            if tree.primary {
+                continue;
+            }
+            if let Ok(admin) = self.repo.verify(&tree)
+                && let Some(record) = Record::load(&tree, &admin)?
+                && record.writer.as_ref().is_some_and(|w| w.id == assignment)
+            {
+                return Ok((tree, admin, record));
+            }
+        }
+        bail!("assignment is unknown, already released, or its checkout changed")
+    }
+
+    pub fn expand(&self, request: Expand) -> Result<Expanded> {
+        ensure!(
+            request.all == request.directories.is_empty(),
+            "supply directories or --all"
+        );
+        let _lock = self.repo.lock()?;
+        let (tree, _, _) = self.assigned(&request.assignment)?;
+        ensure!(!tree.locked, "worktree is locked");
+        let checkout = git::expand(&tree.path, &request.directories, request.all)?;
+        Ok(Expanded {
+            path: tree.path,
+            checkout,
         })
     }
 
     pub fn release(&self, request: Release) -> Result<Released> {
         let _lock = self.repo.lock()?;
-        for tree in self.repo.worktrees()? {
-            let Some((admin, mut record)) = self.record(&tree)? else {
-                continue;
-            };
-            if record
-                .writer
-                .as_ref()
-                .is_some_and(|w| w.id == request.assignment)
-            {
-                record.writer = None;
-                record.save(&admin)?;
-                return Ok(Released {
-                    path: tree.path,
-                    branch: record.branch,
-                });
-            }
-        }
-        bail!("assignment is unknown, already released, or its checkout changed")
+        let (tree, admin, mut record) = self.assigned(&request.assignment)?;
+        record.writer = None;
+        record.save(&admin)?;
+        Ok(Released {
+            path: tree.path,
+            branch: record.branch,
+        })
     }
 }
