@@ -112,3 +112,18 @@ jobs:
           tag: v${{ needs.version.outputs.version }}
           commit: ${{ github.sha }}
           publish: 'true'
+
+  homebrew:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: trigger-inforest-formula-update
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Set HOMEBREW_TAP_TOKEN with Actions write access to ch55secake/homebrew-tap, then rerun this failed job."
+            exit 1
+          fi
+          gh workflow run update-inforest.yml --repo ch55secake/homebrew-tap --ref main

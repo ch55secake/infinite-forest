@@ -9,8 +9,14 @@ without a service, editor plugin or agent host.
 
 ## Install
 
-On macOS or Linux, install Git 2.37 or newer. Download the `darwin` or `linux`
-archive for your CPU (`arm64` or `amd64`) from [GitHub Releases](https://github.com/ch55secake/infinite-forest/releases).
+On macOS or Linux, use Git 2.37 or newer. With Homebrew:
+
+```sh
+brew install ch55secake/tap/inforest
+```
+
+Alternatively, download the `darwin` or `linux` archive for your CPU
+(`arm64` or `amd64`) from [GitHub Releases](https://github.com/ch55secake/infinite-forest/releases).
 Verify it against `checksums.txt`, extract `inforest` and put it on your `PATH`.
 
 To build from this source checkout with stable Rust:
