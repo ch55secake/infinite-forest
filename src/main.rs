@@ -1,5 +1,8 @@
+mod cache;
+mod fleet;
 mod git;
 mod mcp;
+mod review;
 mod storage;
 mod workspace;
 
@@ -9,7 +12,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use git::Checkout;
 use serde_json::json;
-use storage::{Report, Storage};
+use storage::{Optimize, Report, Storage, Volume};
 use workspace::{Acquire, Expand, Release, Workspaces};
 
 const BIN_NAME: &str = env!("CARGO_BIN_NAME");
@@ -37,9 +40,19 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// List all Git worktrees, including ones created by other tools.
-    List,
+    List(fleet::List),
     /// Measure working files and build output without changing any checkout.
     Storage(Storage),
+    /// Preview storage pressure and idle Cargo cache candidates.
+    Optimize(Optimize),
+    /// Read a committed file, tree or diff without creating a worktree.
+    Review(review::Review),
+    /// Print shell exports for machine-wide dependency stores.
+    Cache,
+    /// Resume an assignment on another host; retain the original files.
+    Move(workspace::Move),
+    #[command(hide = true)]
+    Receive,
     /// Reserve a branch in an isolated worktree and print its location.
     Acquire(Acquire),
     /// Add directories to an assigned sparse worktree, or expand it with --all.
@@ -73,13 +86,21 @@ fn size(bytes: u64) -> String {
     format!("{value:.1} TiB")
 }
 
+fn private_size(bytes: Option<u64>) -> String {
+    bytes.map(size).unwrap_or_else(|| "unknown".into())
+}
+
 fn print_storage(report: Report) {
+    for (id, volume) in report.volumes {
+        print_volume(id, volume);
+    }
     for row in report.worktrees {
         let branch = row.tree.branch.as_deref().unwrap_or("-");
         println!("{branch}\t{}", row.tree.path.display());
         if let Some(usage) = row.usage {
             println!(
-                "  {} allocated · {} logical · {} files · {} skipped",
+                "  {} private · {} allocated · {} logical · {} files · {} skipped",
+                private_size(usage.total.private_bytes),
                 size(usage.total.allocated_bytes),
                 size(usage.total.logical_bytes),
                 usage.total.files,
@@ -107,47 +128,126 @@ fn print_storage(report: Report) {
     );
 }
 
+fn print_volume(id: u64, volume: Volume) {
+    println!(
+        "Volume {id}: {} free · {} allocated",
+        size(volume.free_bytes),
+        size(volume.allocated_bytes),
+    );
+    if volume.excess_allocated_bytes > 0 {
+        println!(
+            "  {} over workspace budget",
+            size(volume.excess_allocated_bytes)
+        );
+    }
+    if volume.free_shortfall_bytes > 0 {
+        println!(
+            "  {} below minimum free space",
+            size(volume.free_shortfall_bytes)
+        );
+    }
+}
+
 fn run(cli: Cli) -> Result<()> {
+    if matches!(cli.command, Command::Cache) {
+        let vars = cache::environment()?;
+        if cli.json {
+            println!("{}", serde_json::to_string(&vars)?);
+        } else {
+            for (key, value) in vars {
+                println!("export {key}={}", fleet::quote(&value));
+            }
+        }
+        return Ok(());
+    }
     let workspaces = Workspaces::open(&cli.directory, cli.root)?;
     match cli.command {
-        Command::List => {
-            let entries = workspaces.inspect()?;
+        Command::Cache => unreachable!(),
+        Command::Move(request) => {
+            let receipt = workspaces.move_to(request)?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&receipt)?);
+            } else {
+                println!("{}", receipt.path.display());
+                eprintln!("Remote assignment: {}", receipt.assignment);
+            }
+        }
+        Command::Receive => println!("{}", serde_json::to_string(&workspaces.receive()?)?),
+        Command::Review(request) => {
+            let review = workspaces.review(request)?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&review)?);
+            } else {
+                print!("{}", review.content);
+            }
+        }
+        Command::Optimize(request) => {
+            let report = workspaces.optimize(request)?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&report)?);
+            } else {
+                report.print(|preview| {
+                    for (id, volume) in preview.volumes {
+                        print_volume(id, volume);
+                    }
+                    if preview.candidates.is_empty() {
+                        println!("No idle cache candidates.");
+                    }
+                    for item in preview.candidates {
+                        println!(
+                            "Review Cargo cache on volume {}: {} private · {} allocated\t{}",
+                            item.device,
+                            private_size(item.cache.private_bytes),
+                            size(item.cache.allocated_bytes),
+                            item.path.display()
+                        );
+                    }
+                    for path in preview.unavailable {
+                        println!("Unavailable: {}", path.display());
+                    }
+                });
+            }
+        }
+        Command::List(request) => {
+            let entries = workspaces.inspect(request)?;
             if cli.json {
                 println!("{}", serde_json::to_string(&entries)?);
             } else {
-                for item in entries.worktrees {
-                    let tree = item.tree;
-                    let mut flags = Vec::new();
-                    if tree.primary {
-                        flags.push("primary");
-                    } else if item.managed {
-                        flags.push(item.session.as_deref().unwrap_or("available"));
-                    } else {
-                        flags.push("external");
+                entries.print(|entries| {
+                    for item in entries.worktrees {
+                        let tree = item.tree;
+                        let mut flags = Vec::new();
+                        if tree.primary {
+                            flags.push("primary");
+                        } else if item.managed {
+                            flags.push(item.session.as_deref().unwrap_or("available"));
+                        } else {
+                            flags.push("external");
+                        }
+                        if tree.locked {
+                            flags.push("locked");
+                        }
+                        if tree.missing {
+                            flags.push("missing");
+                        }
+                        if tree.prunable {
+                            flags.push("prunable");
+                        }
+                        let sparse;
+                        if let Some(checkout) = &item.checkout
+                            && !matches!(checkout, Checkout::Full)
+                        {
+                            sparse = selection(checkout);
+                            flags.push(&sparse);
+                        }
+                        let branch = tree.branch.as_deref().unwrap_or(if tree.bare {
+                            "(bare)"
+                        } else {
+                            "(detached)"
+                        });
+                        println!("{branch}\t{}\t{}", flags.join(", "), tree.path.display());
                     }
-                    if tree.locked {
-                        flags.push("locked");
-                    }
-                    if tree.missing {
-                        flags.push("missing");
-                    }
-                    if tree.prunable {
-                        flags.push("prunable");
-                    }
-                    let sparse;
-                    if let Some(checkout) = &item.checkout
-                        && !matches!(checkout, Checkout::Full)
-                    {
-                        sparse = selection(checkout);
-                        flags.push(&sparse);
-                    }
-                    let branch = tree.branch.as_deref().unwrap_or(if tree.bare {
-                        "(bare)"
-                    } else {
-                        "(detached)"
-                    });
-                    println!("{branch}\t{}\t{}", flags.join(", "), tree.path.display());
-                }
+                });
             }
         }
         Command::Storage(request) => {
@@ -155,7 +255,7 @@ fn run(cli: Cli) -> Result<()> {
             if cli.json {
                 println!("{}", serde_json::to_string(&report)?);
             } else {
-                print_storage(report);
+                report.print(print_storage);
             }
         }
         Command::Acquire(request) => {
@@ -164,11 +264,21 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string(&claim)?);
             } else {
                 println!("{}", claim.path.display());
-                if claim.cloned.files > 0 {
+                match claim.warm {
+                    Some(cache::Warm::Cloned(stats)) => eprintln!(
+                        "Cargo cache: {} files ({} logical)",
+                        stats.files,
+                        size(stats.logical_bytes)
+                    ),
+                    Some(cache::Warm::Cold(reason)) => eprintln!("Cold checkout: {reason}"),
+                    None => {}
+                }
+                if let Some(source) = claim.cloned.source {
                     eprintln!(
-                        "Copy-on-write: {} files ({} logical)",
+                        "Copy-on-write: {} files ({} logical) from {}",
                         claim.cloned.files,
-                        size(claim.cloned.logical_bytes)
+                        size(claim.cloned.logical_bytes),
+                        source.display()
                     );
                 }
                 if !matches!(claim.checkout, Checkout::Full) {

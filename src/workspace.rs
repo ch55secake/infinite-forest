@@ -12,7 +12,15 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 use crate::git::{self, Checkout, Repository, Worktree};
-use crate::storage::{self, Report, Storage};
+use crate::storage::{self, Optimize, Preview, Report, Storage};
+use crate::{
+    cache,
+    fleet::{List, Scope},
+    review::{self, Review, Reviewed},
+};
+
+mod transfer;
+pub use transfer::Move;
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +40,10 @@ pub struct Acquire {
     #[arg(long)]
     #[serde(default)]
     no_copy_on_write: bool,
+    /// Clone compatible Cargo debug caches from the trusted calling checkout.
+    #[arg(long, conflicts_with = "no_copy_on_write")]
+    #[serde(default)]
+    warm: bool,
 }
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
@@ -56,12 +68,12 @@ pub struct Release {
     assignment: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Inventory {
     pub worktrees: Vec<Entry>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Entry {
     #[serde(flatten)]
     pub tree: Worktree,
@@ -79,6 +91,8 @@ pub struct Acquired {
     created: bool,
     pub checkout: Checkout,
     pub cloned: git::Cloned,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warm: Option<cache::Warm>,
 }
 
 #[derive(Serialize)]
@@ -98,6 +112,8 @@ struct Assignment {
     id: String,
     session: String,
     base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved_from: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -152,7 +168,7 @@ impl Workspaces {
         })
     }
 
-    pub fn inspect(&self) -> Result<Inventory> {
+    fn inventory(&self) -> Result<Inventory> {
         let mut worktrees = Vec::new();
         for tree in self.repo.worktrees()? {
             let (record, checkout) = match self.repo.verify(&tree) {
@@ -169,8 +185,39 @@ impl Workspaces {
         Ok(Inventory { worktrees })
     }
 
-    pub fn storage(&self, request: Storage) -> Result<Report> {
-        storage::report(&self.repo, request)
+    pub fn inspect(&self, request: List) -> Result<Scope<Inventory>> {
+        Scope::collect(&self.repo, request.all_hosts, self.inventory()?, &["list"])
+    }
+
+    pub fn storage(&self, request: Storage) -> Result<Scope<Report>> {
+        let mut args = vec!["storage"];
+        if let Some(branch) = request.branch.as_deref() {
+            args.extend(["--", branch]);
+        }
+        Scope::collect(
+            &self.repo,
+            request.all_hosts,
+            storage::report(&self.repo, &request)?,
+            &args,
+        )
+    }
+
+    pub fn optimize(&self, request: Optimize) -> Result<Scope<Preview>> {
+        let budget = request.budget_gib.map(|n| n.to_string());
+        let free = request.min_free_gib.map(|n| n.to_string());
+        let mut args = vec!["optimize", "--preview"];
+        if let Some(value) = budget.as_deref() {
+            args.extend(["--budget-gib", value]);
+        }
+        if let Some(value) = free.as_deref() {
+            args.extend(["--min-free-gib", value]);
+        }
+        let preview = storage::preview(&self.repo, self.inventory()?, &request)?;
+        Scope::collect(&self.repo, request.all_hosts, preview, &args)
+    }
+
+    pub fn review(&self, request: Review) -> Result<Reviewed> {
+        review::review(&self.repo, request)
     }
 
     fn destination(&self, branch: &str, trees: &[Worktree]) -> Result<PathBuf> {
@@ -208,18 +255,28 @@ impl Workspaces {
     }
 
     pub fn acquire(&self, request: Acquire) -> Result<Acquired> {
+        let _lock = self.repo.lock()?;
+        self.acquire_locked(request, None)
+    }
+
+    fn acquire_locked(
+        &self,
+        request: Acquire,
+        incoming: Option<&transfer::Transfer>,
+    ) -> Result<Acquired> {
         let Acquire {
             branch,
             session,
             base,
             sparse,
             no_copy_on_write,
+            warm,
         } = request;
+        ensure!(!warm || !no_copy_on_write, "warming requires copy-on-write");
         ensure!(
             !session.trim().is_empty() && !session.contains(char::is_control),
             "supply a non-empty session ID without control characters"
         );
-        let _lock = self.repo.lock()?;
         let trees = self.repo.worktrees()?;
         let mut matches = trees.iter().filter(|t| t.branch.as_ref() == Some(&branch));
         let existing = matches.next();
@@ -264,6 +321,18 @@ impl Workspaces {
             (&new_tree, admin, record)
         };
         let head = tree.head.clone().context("checkout has no HEAD")?;
+        if let Some(incoming) = incoming {
+            if created {
+                incoming.restore(&tree.path)?;
+            } else {
+                ensure!(
+                    record.writer.as_ref().and_then(|w| w.moved_from.as_ref())
+                        == Some(&incoming.assignment),
+                    "destination already has this branch checked out"
+                );
+            }
+            incoming.verify(&tree.path)?;
+        }
         let checkout = git::checkout(&tree.path)?;
         if let Some(directories) = &sparse {
             if !created {
@@ -279,7 +348,10 @@ impl Workspaces {
                 writer.session == session,
                 "{branch} is busy in another session"
             );
-            ensure!(writer.base == base, "retry with the original base");
+            ensure!(
+                incoming.is_some() || writer.base == base,
+                "retry with the original base"
+            );
             writer.id.clone()
         } else {
             ensure!(
@@ -290,11 +362,13 @@ impl Workspaces {
             record.writer = Some(Assignment {
                 id: id.clone(),
                 session,
-                base,
+                base: if incoming.is_some() { None } else { base },
+                moved_from: incoming.map(|t| t.assignment.clone()),
             });
             record.save(&admin)?;
             id
         };
+        let warm = (warm && created).then(|| cache::warm(&self.repo, &tree.path, &head));
         Ok(Acquired {
             path: tree.path.clone(),
             branch,
@@ -303,6 +377,7 @@ impl Workspaces {
             created,
             checkout,
             cloned,
+            warm,
         })
     }
 
