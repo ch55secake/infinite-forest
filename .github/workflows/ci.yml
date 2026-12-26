@@ -14,7 +14,7 @@ concurrency:
 jobs:
   rust:
     name: ${{ matrix.check }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -23,6 +23,9 @@ jobs:
           - check: build
             args: build --locked --all-targets
           - check: test
+            args: test --locked
+          - check: test-macos
+            runner: macos-15
             args: test --locked
           - check: clippy
             args: clippy --locked --all-targets -- -D warnings
