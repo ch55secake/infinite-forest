@@ -11,10 +11,9 @@ use clap::Args;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
-use crate::cache;
 use crate::fleet::Config;
 use crate::git::{self, Repository, Worktree};
-use crate::workspace::Inventory;
+use crate::{cache, parallel, workspace};
 
 mod private;
 
@@ -105,7 +104,7 @@ impl Volume {
     }
 }
 
-pub fn preview(repo: &Repository, inventory: Inventory, request: &Optimize) -> Result<Preview> {
+pub fn preview(repo: &Repository, request: &Optimize) -> Result<Preview> {
     let mut config = Config::load(repo)?;
     config.budget_gib = request.budget_gib.or(config.budget_gib);
     config.min_free_gib = request.min_free_gib.or(config.min_free_gib);
@@ -124,12 +123,7 @@ pub fn preview(repo: &Repository, inventory: Inventory, request: &Optimize) -> R
         {
             continue;
         }
-        if inventory.worktrees.iter().any(|entry| {
-            entry.managed
-                && entry.session.is_none()
-                && entry.tree.path == row.tree.path
-                && entry.tree.branch == row.tree.branch
-        }) {
+        if workspace::idle(repo, &row.tree)? {
             candidates.push(Candidate {
                 path: row.tree.path,
                 device,
@@ -278,7 +272,16 @@ fn ignored_kind(path: &Path, profile: bool, in_cache: bool, meta: &fs::Metadata)
 
 type Inode = (u64, u64);
 
-fn measure(root: &Path, device: u64, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<Usage> {
+struct Measurement {
+    device: u64,
+    free_bytes: u64,
+    usage: Usage,
+    links: HashMap<Inode, (Kind, Size)>,
+}
+
+fn measure(root: &Path) -> Result<Measurement> {
+    let device = root.metadata()?.dev();
+    let fs = rustix::fs::statvfs(root)?;
     let tracked = git::files(root, &["--cached", "--sparse"])?;
     let ignored = git::files(
         root,
@@ -295,7 +298,8 @@ fn measure(root: &Path, device: u64, seen: &mut HashSet<Inode>, total: &mut Size
         let mut entries = Vec::new();
         for entry in fs::read_dir(&absolute)? {
             let entry = entry?;
-            if entry.file_name() == ".git" {
+            let name = entry.file_name();
+            if name == ".git" {
                 continue;
             }
             let meta = match entry.metadata() {
@@ -306,7 +310,7 @@ fn measure(root: &Path, device: u64, seen: &mut HashSet<Inode>, total: &mut Size
                 }
                 Err(e) => return Err(e.into()),
             };
-            let path = dir.join(entry.file_name());
+            let path = dir.join(name);
             // Never charge a nested mount's files to the checkout volume.
             if meta.dev() != device {
                 usage.skipped += 1;
@@ -363,16 +367,13 @@ fn measure(root: &Path, device: u64, seen: &mut HashSet<Inode>, total: &mut Size
             }
         }
     }
-    // Each row stands alone; only the repository total deduplicates across rows.
     usage.cargo_activity = locks.unwrap_or_default();
-    total.add(usage.total);
-    for (inode, (kind, size)) in links {
-        usage.add(kind, size);
-        if seen.insert(inode) {
-            total.add(size);
-        }
-    }
-    Ok(usage)
+    Ok(Measurement {
+        device,
+        free_bytes: fs.f_bavail.saturating_mul(fs.f_frsize),
+        usage,
+        links,
+    })
 }
 
 pub fn report(repo: &Repository, request: &Storage) -> Result<Report> {
@@ -386,27 +387,44 @@ pub fn report(repo: &Repository, request: &Storage) -> Result<Report> {
 }
 
 fn scan(repo: &Repository, branch: Option<&str>, config: &Config) -> Result<Report> {
+    let mut trees = repo.worktrees()?;
+    if let Some(branch) = branch {
+        trees.retain(|tree| tree.branch.as_deref() == Some(branch));
+    }
+    let scans = parallel::map(trees, |tree| {
+        let scan = repo
+            .verify(&tree)
+            .and_then(|_| measure(&tree.path).context("cannot measure checkout"));
+        (tree, scan)
+    });
+
+    // Merge in Git order. Each row counts its own hard links once, but only
+    // the first row containing an inode charges it to the repository and volume.
     let mut report = Report::default();
     let mut seen = HashSet::new();
-    for tree in repo.worktrees()? {
-        if branch.is_some() && tree.branch.as_deref() != branch {
-            continue;
-        }
-        let scan = repo.verify(&tree).and_then(|_| {
-            let device = tree.path.metadata()?.dev();
-            let fs = rustix::fs::statvfs(&tree.path)?;
-            let before = report.total.allocated_bytes;
-            let usage = measure(&tree.path, device, &mut seen, &mut report.total)
-                .context("cannot measure checkout")?;
-            let volume = report.volumes.entry(device).or_insert(Volume {
-                free_bytes: fs.f_bavail.saturating_mul(fs.f_frsize),
-                ..Volume::default()
-            });
-            volume.allocated_bytes += report.total.allocated_bytes - before;
-            Ok((device, usage))
-        });
+    for (tree, scan) in scans {
         let (device, usage, error) = match scan {
-            Ok((device, usage)) => (Some(device), Some(usage), None),
+            Ok(Measurement {
+                device,
+                free_bytes,
+                mut usage,
+                links,
+            }) => {
+                let before = report.total.allocated_bytes;
+                report.total.add(usage.total);
+                for (inode, (kind, size)) in links {
+                    usage.add(kind, size);
+                    if seen.insert(inode) {
+                        report.total.add(size);
+                    }
+                }
+                let volume = report.volumes.entry(device).or_insert(Volume {
+                    free_bytes,
+                    ..Volume::default()
+                });
+                volume.allocated_bytes += report.total.allocated_bytes - before;
+                (Some(device), Some(usage), None)
+            }
             Err(err) => (None, None, Some(format!("{err:#}"))),
         };
         report.worktrees.push(Row {

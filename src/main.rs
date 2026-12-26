@@ -2,6 +2,7 @@ mod cache;
 mod fleet;
 mod git;
 mod mcp;
+mod parallel;
 mod review;
 mod storage;
 mod workspace;

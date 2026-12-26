@@ -16,6 +16,7 @@ use serde::Serialize;
 use tempfile::TempDir;
 
 use super::{Repository, bytes, git, output};
+use crate::parallel;
 
 #[derive(Default, Serialize)]
 pub struct Cloned {
@@ -33,6 +34,7 @@ pub(super) struct Seed {
 
 const INDEX: [&str; 5] = ["ls-files", "--stage", "--sparse", "-t", "-z"];
 const RAW: &str = ":(attr:!filter !working-tree-encoding !ident !crlf !text !eol)";
+const BATCH: usize = 128;
 
 struct Snapshot<'a> {
     temp: PathBuf,
@@ -143,41 +145,61 @@ impl Seed {
         let Some((source_path, source)) = donor else {
             return Ok(cloned);
         };
-        let mut staged = Vec::new();
-        for (slot, entry) in best.into_iter().enumerate() {
-            if let Some(snapshot) = self.snapshot(&source, slot, entry) {
-                staged.push(snapshot);
-            }
-        }
-
-        // The source may be dirty or changing. Validate the private snapshots,
-        // never the live files, before exposing any data in the new worktree.
-        for batch in staged.chunks(128) {
-            let hashes = output(
-                git(destination)
-                    .args(["hash-object", "--no-filters", "--"])
-                    .args(batch.iter().map(|file| &file.temp)),
-            )?;
-            for (file, hash) in batch.iter().zip(hashes.lines()) {
-                if hash.as_bytes() != file.blob {
-                    continue;
-                }
-                let dir = parent(&target, file.path, true)?;
-                renameat_with(
-                    CWD,
-                    &file.temp,
-                    dir,
-                    file.path.file_name().context("invalid file name")?,
-                    RenameFlags::NOREPLACE,
-                )?;
-                cloned.files += 1;
-                cloned.logical_bytes += file.size;
-            }
+        let batches = parallel::map(best.chunks(BATCH).enumerate(), |(i, entries)| {
+            self.install_batch(&source, &target, destination, i * BATCH, entries)
+        });
+        for batch in batches {
+            let (files, bytes) = batch?;
+            cloned.files += files;
+            cloned.logical_bytes += bytes;
         }
         if cloned.files > 0 {
             cloned.source = Some(source_path);
         }
         Ok(cloned)
+    }
+
+    fn install_batch(
+        &self,
+        source: &File,
+        target: &File,
+        destination: &Path,
+        offset: usize,
+        entries: &[&[u8]],
+    ) -> Result<(u64, u64)> {
+        let staged: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, entry)| self.snapshot(source, offset + i, entry))
+            .collect();
+        if staged.is_empty() {
+            return Ok((0, 0));
+        }
+        // The source may be dirty or changing. Validate the private snapshots,
+        // never the live files, before exposing any data in the new worktree.
+        let hashes = output(
+            git(destination)
+                .args(["hash-object", "--no-filters", "--"])
+                .args(staged.iter().map(|file| &file.temp)),
+        )?;
+        let mut files = 0;
+        let mut bytes = 0;
+        for (file, hash) in staged.iter().zip(hashes.lines()) {
+            if hash.as_bytes() != file.blob {
+                continue;
+            }
+            let dir = parent(target, file.path, true)?;
+            renameat_with(
+                CWD,
+                &file.temp,
+                dir,
+                file.path.file_name().context("invalid file name")?,
+                RenameFlags::NOREPLACE,
+            )?;
+            files += 1;
+            bytes += file.size;
+        }
+        Ok((files, bytes))
     }
 
     fn snapshot<'a>(&self, source: &File, slot: usize, entry: &'a [u8]) -> Option<Snapshot<'a>> {
@@ -212,7 +234,12 @@ fn parent(root: &File, name: &Path, create: bool) -> Result<File> {
         };
         let next = match openat(&dir, part, flags, Mode::empty()) {
             Err(rustix::io::Errno::NOENT) if create => {
-                mkdirat(&dir, part, Mode::RWXU | Mode::RWXG | Mode::RWXO)?;
+                // Another batch may have created this parent. Reopen with
+                // DIRECTORY | NOFOLLOW in either case.
+                match mkdirat(&dir, part, Mode::RWXU | Mode::RWXG | Mode::RWXO) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(err) => return Err(err.into()),
+                }
                 openat(&dir, part, flags, Mode::empty())?
             }
             result => result?,

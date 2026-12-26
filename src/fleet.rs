@@ -12,6 +12,7 @@ use rmcp::schemars;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::git::Repository;
+use crate::parallel;
 
 #[derive(Args, Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -123,7 +124,7 @@ pub struct Host<T> {
     error: Option<String>,
 }
 
-impl<T: DeserializeOwned> Scope<T> {
+impl<T: DeserializeOwned + Send> Scope<T> {
     pub fn collect(repo: &Repository, all_hosts: bool, local: T, args: &[&str]) -> Result<Self> {
         if !all_hosts {
             return Ok(Self::Local(local));
@@ -133,13 +134,16 @@ impl<T: DeserializeOwned> Scope<T> {
             data: Some(local),
             error: None,
         }];
-        for (host, remote) in Config::load(repo)?.hosts {
-            let (data, error) = match remote.call(&host, args, None) {
-                Ok(data) => (Some(data), None),
-                Err(e) => (None, Some(format!("{e:#}"))),
-            };
-            hosts.push(Host { host, data, error });
-        }
+        hosts.extend(parallel::map(
+            Config::load(repo)?.hosts,
+            |(host, remote)| {
+                let (data, error) = match remote.call(&host, args, None) {
+                    Ok(data) => (Some(data), None),
+                    Err(e) => (None, Some(format!("{e:#}"))),
+                };
+                Host { host, data, error }
+            },
+        ));
         Ok(Self::Fleet { hosts })
     }
 
