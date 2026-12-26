@@ -8,6 +8,9 @@ use std::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+#[path = "worktrees/features.rs"]
+mod features;
+
 fn command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -110,7 +113,7 @@ impl Repo {
         assert!(serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"].is_string());
     }
 
-    fn assert_cloned(&self, claim: &Value, expected: &[&str]) {
+    fn can_clone(&self) -> bool {
         // Exercise the positive path on capable volumes and the Git fallback
         // on, for example, ext4. Probe independently of the reported result.
         let source = fs::File::open(self.main.join(".gitignore")).unwrap();
@@ -126,15 +129,20 @@ impl Repo {
         .is_ok();
         #[cfg(target_os = "linux")]
         let supported = rustix::fs::ioctl_ficlone(fs::File::create(probe).unwrap(), source).is_ok();
-        let files = if supported { expected } else { &[] };
+        supported
+    }
+
+    fn assert_cloned(&self, claim: &Value, expected: &[&str]) {
+        let files = if self.can_clone() { expected } else { &[] };
         let bytes: u64 = files
             .iter()
             .map(|p| self.main.join(p).metadata().unwrap().len())
             .sum();
-        assert_eq!(
-            claim["cloned"],
-            json!({"files":files.len(),"logical_bytes":bytes})
-        );
+        assert_eq!(claim["cloned"]["files"], files.len());
+        assert_eq!(claim["cloned"]["logical_bytes"], bytes);
+        if !files.is_empty() {
+            assert_eq!(claim["cloned"]["source"], self.main.to_str().unwrap());
+        }
     }
 }
 
@@ -658,7 +666,17 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
     assert!(init["capabilities"]["tools"].is_object());
     rpc(None, "notifications/initialized", json!({}));
     let tools = rpc(Some(2), "tools/list", json!({}));
-    for name in ["inspect", "acquire", "expand", "release", "storage"] {
+    for name in [
+        "inspect",
+        "acquire",
+        "expand",
+        "release",
+        "storage",
+        "review",
+        "cache",
+        "optimize",
+        "move_worktree",
+    ] {
         assert!(
             tools["tools"]
                 .as_array()
@@ -719,8 +737,17 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
     );
     let storage = call(9, "storage", json!({"branch":"feature/test"}));
     assert_eq!(
-        storage["structuredContent"],
-        repo.run(&["storage", "feature/test"])
+        storage["structuredContent"]["worktrees"],
+        repo.run(&["storage", "feature/test"])["worktrees"]
+    );
+    assert_eq!(
+        call(10, "review", json!({"file":"tracked"}))["structuredContent"]["content"],
+        "original"
+    );
+    assert!(call(11, "cache", json!({}))["structuredContent"]["UV_CACHE_DIR"].is_string());
+    assert_eq!(
+        call(12, "optimize", json!({"preview":true}))["structuredContent"]["candidates"],
+        json!([])
     );
     drop(input);
     assert!(server.wait().unwrap().success());

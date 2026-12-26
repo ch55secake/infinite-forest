@@ -64,11 +64,12 @@ changes, inspect the live Git registration before retrying.
 Linked worktrees already share Git history. New checkouts also use
 **copy-on-write** automatically on APFS and Linux filesystems that support
 reflinks, such as Btrfs and reflink-enabled XFS. Keep `--root` on the same
-volume as the checkout you run `acquire` from. Matching tracked files share
-disk blocks until edited. Each checkout is independently writable.
+volume as the repository. `inforest` looks for the registered checkout with
+the most matching files, preferring the caller on ties. Matching tracked
+files share disk blocks until edited. Each checkout is independently writable.
 
-Git writes files that can't be shared. Local edits, untracked files and build
-output are never used to populate a new checkout. Use `--no-copy-on-write`
+Git writes files that can't be shared. Local edits and untracked files stay
+in their original checkout. Build output requires `--warm`. Use `--no-copy-on-write`
 to have Git write every file. Reusing a checkout keeps its existing files.
 
 Combine this with `--sparse` to skip entire directories. Git applies the
@@ -104,6 +105,37 @@ Git can remove ignored files when reapplying sparse rules. Inspect any path
 it reports. Release and reuse preserve the selection. If an existing checkout
 excludes a requested directory, acquire it without `--sparse`, then expand it.
 
+## Review without a checkout
+
+Read committed content directly from Git. Local edits do not affect the result.
+
+```sh
+inforest review origin/main                       # list files
+inforest review origin/main --file src/main.rs    # UTF-8 contents
+inforest review HEAD --base origin/main           # diff between commits
+```
+
+## Reuse dependencies and Cargo caches
+
+Run `eval "$(inforest cache)"` in a POSIX shell to use per-machine Cargo,
+pnpm, npm, uv and pip stores across checkouts. Existing cache paths take
+precedence. Defaults are `~/.cargo` and subdirectories of `~/.forest/cache`
+(`FOREST_CACHE_ROOT`). Each checkout keeps its own build and install directories.
+Use `inforest --json cache` to get the environment as a map.
+
+To start from a trusted local Cargo build, run this **from the built checkout**:
+
+```sh
+inforest acquire feature/next --session agent-b --warm
+```
+
+For clean full checkouts at the same commit with a tracked `Cargo.lock`,
+ignored `target/` and matching `rustc -vV`, `--warm` clones compiler outputs,
+fingerprints and incremental data under `target/debug`. This can include
+executable code. Cargo checks freshness on the next build. The command
+reports a cold checkout if the cache is busy, unavailable or incompatible.
+Builds on a remote builder can supply a cache on that machine only.
+
 ## See what takes up space
 
 `inforest storage` scans all registered worktrees. Pass a branch name to scan
@@ -111,11 +143,59 @@ just one. The report counts files and symlinks on disk, excluding Git metadata
 and nested repositories. It separates tracked and untracked files, estimated
 Cargo caches and artifacts, and other ignored files. It never removes files.
 
-`--json` reports `files`, `logical_bytes` and `allocated_bytes` per category.
+`--json` reports `files`, `logical_bytes`, `allocated_bytes` and `private_bytes`
+per category. The private count excludes shared file data on APFS and supported
+Linux filesystems. It is `null` when the filesystem can't establish it.
 Hard links count once per checkout and once across the combined `total`.
 Allocated blocks may be shared by copy-on-write clones, so they don't tell
 you how much space deleting a file would free. Unavailable checkouts have
 `usage: null` and an `error`. See the [measurement details](docs/design.md#storage-report).
+
+## Monitor machines and move a task
+
+Each repository can have its own SSH destinations and storage limits. On
+each machine put its settings in `infinite-forest-hosts.json` under the
+directory printed by `git rev-parse --path-format=absolute --git-common-dir`.
+All settings are optional. Use SSH aliases, absolute remote paths and the
+same `inforest` version on each host's noninteractive `PATH`.
+
+```json
+{
+  "budget_gib": 100,
+  "min_free_gib": 25,
+  "hosts": {
+    "aegis": {"repository": "/home/me/project", "root": "/home/me/tasks"}
+  }
+}
+```
+
+```sh
+inforest list --all-hosts
+inforest storage --all-hosts
+inforest optimize --preview --all-hosts
+inforest optimize --preview --min-free-gib 30 --budget-gib 80
+```
+
+`storage` flags volumes over the allocated workspace budget or below the
+free-space limit. `optimize` ranks idle, managed Cargo caches for review.
+It never deletes files. Unreachable machines report an error alongside the
+other results. Limits apply per volume on each machine.
+
+Stop editing before handing off an assigned branch:
+
+```sh
+inforest move feature/test --host aegis --assignment "$assignment"
+```
+
+The destination needs a clone with shared history and a free branch name.
+This sends local commits, staged and unstaged changes, and **all nonignored
+untracked files** via SSH. Ignored caches stay local. Clean sparse checkouts
+keep their selection; expand modified ones first. Resolve conflicts, submodules
+or special index entries before moving. Git filters apply as on checkout.
+
+Use the returned path and assignment on the destination. The original files
+stay in place. The local assignment ends after verification. If the connection
+drops, retry the identical command before editing either copy.
 
 ## JSON for scripts
 
@@ -130,14 +210,15 @@ inforest --json acquire feature/test --session agent-a
   "head": "f2c26ce937723a59328d88789e3a7cc18c27a2ad",
   "assignment": "dc6de437-a372-45f6-bbdb-4bd3ba916def",
   "created": true,
-  "cloned": {"files": 42, "logical_bytes": 1048576},
+  "cloned": {"files": 42, "logical_bytes": 1048576, "source": "/home/me/project"},
   "checkout": {"mode": "full"}
 }
 ```
 
 `created` describes the checkout, not the branch. `cloned` counts files and
 their logical size cloned during this call, not physical space saved. Both
-counts are zero on reuse or when no files could be shared.
+counts are zero on reuse or when no files could be shared. `--warm` on creation
+adds `warm.cloned` with separate cache counts or `warm.cold` with the reason.
 
 `inforest --json list` returns
 `worktrees` with `path`, `branch` (short local name or `null`), `head`,
@@ -173,6 +254,10 @@ clients using `mcpServers`:
    to add directories, or replace `directories` with `"all":true` for everything.
 4. Call `storage` with `{"branch":"feature/test"}` to measure the checkout.
 5. Call `release` with `{"assignment":"<saved ID>"}` when finished.
+
+`inspect`, `storage` and `optimize` accept `"all_hosts":true`. `acquire`
+accepts `"warm":true`. Use `cache` with `{}`, `review` with a `revision` and
+optional `file` or `base`, or `move_worktree` with `branch`, `assignment` and `host`.
 
 Tool failures set `isError` and return `structuredContent.error`. Disconnecting
 does not release an assignment. Retry `acquire` with the original arguments

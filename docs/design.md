@@ -48,10 +48,10 @@ assignment lock: avoid editing excluded paths during expansion.
 
 ## Copy-on-write creation
 
-On each machine, use the calling checkout as a source of file data. Probe
-native cloning under the worktree root before opting into `--no-checkout`.
-Bare repositories, different volumes and unsupported filesystems use the
-ordinary Git path. Sharing is local to the filesystem.
+Probe native cloning under the worktree root before opting into `--no-checkout`.
+Rank available registrations on that volume by matching index records,
+excluding known working changes. Try the caller first and stop at a perfect
+match. Sharing is local to the filesystem.
 
 Load the target index with `read-tree -m`, then apply skip-worktree bits with
 `read-tree -mu` on the same commit. Match regular files by raw path, mode
@@ -65,23 +65,50 @@ Refresh the cloned entries and let `checkout-index` write the rest. This
 avoids first writing a full second copy. The `cloned` counters describe
 creation, not live shared extents. Reuse and expansion do not reclone files.
 
+Build data has a stricter trust boundary than Git blobs. Only an explicit
+`--warm` can clone a debug profile from the calling checkout. Require clean,
+identical revisions and the active compiler's identity in Cargo's cache.
+Hold the profile locks, stage independent file clones outside the worktree,
+and install the cache without replacement. Skip cloning if a required check
+fails. The package managers own their download stores; Nova owns its replicas.
+
+## Host operations
+
+Read host aliases from the common Git directory, never from branch content.
+Run each inventory on its owning host using noninteractive SSH. Keep remote
+errors local to that host. Budgets use allocated bytes and filesystem free
+space. Candidate selection is advisory: exclude assigned, externally owned,
+locked, incomplete and unknown-activity checkouts.
+
+For a handoff, capture the index and working tree as separate Git trees via
+a temporary index. Send a Git pack relative to a shared ancestor, excluding
+ignored build data. The receiver creates a new registered checkout, restores
+the working tree before the staged tree, verifies both, then assigns it.
+The source verifies its own identity and contents again before releasing.
+A lost acknowledgement can be retried only for the same source assignment
+and unchanged destination. The original registration and files remain.
+
 ## Storage report
 
 The on-demand scan uses Git's index and ignore rules plus filesystem metadata.
 It counts materialized files and symlinks, without following links. Git
 administration, directory overhead and the shared object store are outside
-the totals. Nested repositories, special files and entries that disappear
+the totals. Nested repositories, other devices, special files and entries that disappear
 during inspection contribute to `skipped`. A scan is a live sample.
 
 Sizes are file lengths and allocated 512-byte blocks. Deduplicate by device
-and inode, including across worktrees in the aggregate. Neither measurement
-establishes private bytes on filesystems with shared extents.
+and inode, including across worktrees in the aggregate. Query APFS private
+size or count unshared FIEMAP extents on XFS and Btrfs separately. An
+inconclusive file makes the corresponding private total unknown. A private
+byte count does not predict the space reclaimed by deleting one hard link.
 
-For ignored files, a Cargo lock file alongside `.fingerprint` and `deps`
-identifies a possible Cargo profile. Estimate `cargo_cache` from `incremental`,
-`.fingerprint` and `deps`, and `cargo_artifacts` from top-level executables and
-libraries. A final artifact takes precedence over its hard link in `deps`.
-Other ignored data stays in `ignored`. A nonblocking shared lock probe reports
+For ignored files, look for a Cargo lock alongside compiler outputs and
+fingerprints. Recognize both `deps` and `.fingerprint` and Cargo 1.100's
+`build/<package>/<unit>/out` and `fingerprint` pairs. Exclude build-script
+execution units (`run`). Count these compiler directories and `incremental`
+under `cargo_cache`, and top-level executables and libraries under
+`cargo_artifacts`. A final artifact takes precedence over its hard links.
+Other ignored data stays in `ignored`. A nonblocking exclusive lock probe reports
 `locked`, `no_lock_observed` or `unknown` for Cargo activity. An unlocked file
 does not establish that a build has stopped or that its output is disposable.
 

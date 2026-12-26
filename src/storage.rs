@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, TryLockError},
     io::ErrorKind,
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -11,34 +11,166 @@ use clap::Args;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
+use crate::cache;
+use crate::fleet::Config;
 use crate::git::{self, Repository, Worktree};
+use crate::workspace::Inventory;
+
+mod private;
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Storage {
     /// Restrict the scan to a local branch (default: all registered worktrees).
-    branch: Option<String>,
+    pub branch: Option<String>,
+    /// Include configured SSH hosts.
+    #[arg(long)]
+    #[serde(default)]
+    pub all_hosts: bool,
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, Deserialize, Default)]
 pub struct Report {
     pub worktrees: Vec<Row>,
     pub total: Size,
+    pub volumes: BTreeMap<u64, Volume>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Row {
     #[serde(flatten)]
     pub tree: Worktree,
     pub usage: Option<Usage>,
     pub error: Option<String>,
+    pub device: Option<u64>,
 }
 
-#[derive(Default, Serialize, Clone, Copy)]
+#[derive(Default, Serialize, Deserialize)]
+pub struct Volume {
+    pub free_bytes: u64,
+    pub allocated_bytes: u64,
+    pub budget_bytes: Option<u64>,
+    pub min_free_bytes: Option<u64>,
+    pub excess_allocated_bytes: u64,
+    pub free_shortfall_bytes: u64,
+    pub over_budget: bool,
+}
+
+#[derive(Args, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Optimize {
+    /// Show recommendations only. This command never removes files.
+    #[arg(long)]
+    #[serde(default)]
+    pub preview: bool,
+    /// Evaluate each configured machine using its own limits.
+    #[arg(long)]
+    #[serde(default)]
+    pub all_hosts: bool,
+    /// Override the allocated workspace budget per volume.
+    #[arg(long)]
+    pub budget_gib: Option<u64>,
+    /// Override the minimum free space on each volume.
+    #[arg(long)]
+    pub min_free_gib: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Preview {
+    pub volumes: BTreeMap<u64, Volume>,
+    pub candidates: Vec<Candidate>,
+    pub unavailable: Vec<PathBuf>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Candidate {
+    pub path: PathBuf,
+    pub device: u64,
+    pub cache: Size,
+    pub over_budget: bool,
+}
+
+impl Volume {
+    fn limits(&mut self, budget: Option<u64>, free: Option<u64>) {
+        self.budget_bytes = budget.map(|v| v.saturating_mul(1 << 30));
+        self.min_free_bytes = free.map(|v| v.saturating_mul(1 << 30));
+        self.excess_allocated_bytes = self
+            .allocated_bytes
+            .saturating_sub(self.budget_bytes.unwrap_or(u64::MAX));
+        self.free_shortfall_bytes = self
+            .min_free_bytes
+            .unwrap_or_default()
+            .saturating_sub(self.free_bytes);
+        self.over_budget = self.excess_allocated_bytes > 0 || self.free_shortfall_bytes > 0;
+    }
+}
+
+pub fn preview(repo: &Repository, inventory: Inventory, request: &Optimize) -> Result<Preview> {
+    let mut config = Config::load(repo)?;
+    config.budget_gib = request.budget_gib.or(config.budget_gib);
+    config.min_free_gib = request.min_free_gib.or(config.min_free_gib);
+    let report = scan(repo, None, &config)?;
+    let mut candidates = Vec::new();
+    let mut unavailable = Vec::new();
+    for row in report.worktrees {
+        let (Some(usage), Some(device)) = (row.usage, row.device) else {
+            unavailable.push(row.tree.path);
+            continue;
+        };
+        if usage.cargo_cache.files == 0
+            || usage.cargo_activity != Activity::NoLockObserved
+            || usage.skipped > 0
+            || row.tree.locked
+        {
+            continue;
+        }
+        if inventory.worktrees.iter().any(|entry| {
+            entry.managed
+                && entry.session.is_none()
+                && entry.tree.path == row.tree.path
+                && entry.tree.branch == row.tree.branch
+        }) {
+            candidates.push(Candidate {
+                path: row.tree.path,
+                device,
+                cache: usage.cargo_cache,
+                over_budget: report.volumes[&device].over_budget,
+            });
+        }
+    }
+    candidates.sort_by_key(|item| {
+        let volume = &report.volumes[&item.device];
+        let priority = if volume.free_shortfall_bytes > 0 {
+            item.cache.private_bytes.unwrap_or_default()
+        } else {
+            item.cache.allocated_bytes
+        };
+        std::cmp::Reverse((item.over_budget, priority, item.cache.allocated_bytes))
+    });
+    Ok(Preview {
+        volumes: report.volumes,
+        candidates,
+        unavailable,
+    })
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy)]
 pub struct Size {
     pub files: u64,
     pub logical_bytes: u64,
     pub allocated_bytes: u64,
+    pub private_bytes: Option<u64>,
+}
+
+impl Default for Size {
+    fn default() -> Self {
+        Self {
+            files: 0,
+            logical_bytes: 0,
+            allocated_bytes: 0,
+            private_bytes: Some(0),
+        }
+    }
 }
 
 impl Size {
@@ -46,10 +178,14 @@ impl Size {
         self.files += other.files;
         self.logical_bytes += other.logical_bytes;
         self.allocated_bytes += other.allocated_bytes;
+        self.private_bytes = self
+            .private_bytes
+            .zip(other.private_bytes)
+            .map(|(a, b)| a + b);
     }
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Usage {
     pub total: Size,
     pub tracked: Size,
@@ -61,12 +197,12 @@ pub struct Usage {
     pub skipped: u64,
 }
 
-#[derive(Default, Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Default, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Activity {
+    NoLockObserved,
     #[default]
     Unknown,
-    NoLockObserved,
     Locked,
 }
 
@@ -116,24 +252,17 @@ fn activity(path: &Path) -> Activity {
     let Ok(lock) = File::open(path) else {
         return Activity::Unknown;
     };
-    match lock.try_lock_shared() {
+    match lock.try_lock() {
         Ok(()) => Activity::NoLockObserved,
         Err(TryLockError::WouldBlock) => Activity::Locked,
         Err(_) => Activity::Unknown,
     }
 }
 
-fn ignored_kind(path: &Path, profile: Option<&Path>, meta: &fs::Metadata) -> Kind {
-    let Some(profile) = profile else {
-        return Kind::Ignored;
-    };
-    let relative = path.strip_prefix(profile).unwrap();
-    if ["deps", "incremental", ".fingerprint"]
-        .iter()
-        .any(|d| relative.starts_with(d))
-    {
+fn ignored_kind(path: &Path, profile: bool, in_cache: bool, meta: &fs::Metadata) -> Kind {
+    if in_cache {
         Kind::Cache
-    } else if path.parent() == Some(profile)
+    } else if profile
         && meta.is_file()
         && (meta.permissions().mode() & 0o111 != 0
             || matches!(
@@ -149,17 +278,20 @@ fn ignored_kind(path: &Path, profile: Option<&Path>, meta: &fs::Metadata) -> Kin
 
 type Inode = (u64, u64);
 
-fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<Usage> {
+fn measure(root: &Path, device: u64, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<Usage> {
     let tracked = git::files(root, &["--cached", "--sparse"])?;
     let ignored = git::files(
         root,
         &["--others", "--ignored", "--exclude-standard", "--directory"],
     )?;
     let mut usage = Usage::default();
+    let mut locks: Option<Activity> = None;
     let mut links: HashMap<Inode, (Kind, Size)> = HashMap::new();
-    let mut pending = vec![(PathBuf::new(), None, false)];
-    while let Some((dir, mut profile, excluded)) = pending.pop() {
+    let mut cache_roots = HashSet::new();
+    let mut pending = vec![(PathBuf::new(), false, false)];
+    while let Some((dir, in_cache, excluded)) = pending.pop() {
         let absolute = root.join(&dir);
+        let mut has_lock = false;
         let mut entries = Vec::new();
         for entry in fs::read_dir(&absolute)? {
             let entry = entry?;
@@ -175,13 +307,22 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
                 Err(e) => return Err(e.into()),
             };
             let path = dir.join(entry.file_name());
+            // Never charge a nested mount's files to the checkout volume.
+            if meta.dev() != device {
+                usage.skipped += 1;
+                continue;
+            }
             if meta.is_file() && cargo_lock(&path) && !tracked.contains(&path) {
-                usage.cargo_activity = usage.cargo_activity.max(activity(&entry.path()));
-                if absolute.join(".fingerprint").is_dir() && absolute.join("deps").is_dir() {
-                    profile = Some(dir.clone());
-                }
+                locks = locks.max(Some(activity(&entry.path())));
+                has_lock = true;
             }
             entries.push((path, meta));
+        }
+        let mut profile = false;
+        if has_lock {
+            let dirs = cache::directories(&absolute)?;
+            profile = !dirs.is_empty();
+            cache_roots.extend(dirs.iter().map(|d| dir.join(d)));
         }
         for (path, meta) in entries {
             let excluded = excluded || ignored.contains(&path);
@@ -189,7 +330,8 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
                 if root.join(&path).join(".git").try_exists()? {
                     usage.skipped += 1;
                 } else {
-                    pending.push((path, profile.clone(), excluded));
+                    let cached = in_cache || cache_roots.contains(&path);
+                    pending.push((path, cached, excluded));
                 }
                 continue;
             }
@@ -201,7 +343,7 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
             let kind = if tracked.contains(&path) {
                 Kind::Tracked
             } else if excluded {
-                ignored_kind(&path, profile.as_deref(), &meta)
+                ignored_kind(&path, profile, in_cache, &meta)
             } else {
                 Kind::Untracked
             };
@@ -209,6 +351,7 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
                 files: 1,
                 logical_bytes: meta.len(),
                 allocated_bytes: meta.blocks() * 512,
+                private_bytes: private::bytes(&root.join(&path), &meta),
             };
             if meta.nlink() > 1 {
                 let link = links
@@ -221,6 +364,7 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
         }
     }
     // Each row stands alone; only the repository total deduplicates across rows.
+    usage.cargo_activity = locks.unwrap_or_default();
     total.add(usage.total);
     for (inode, (kind, size)) in links {
         usage.add(kind, size);
@@ -231,22 +375,52 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
     Ok(usage)
 }
 
-pub fn report(repo: &Repository, request: Storage) -> Result<Report> {
+pub fn report(repo: &Repository, request: &Storage) -> Result<Report> {
+    let config = Config::load(repo)?;
+    let report = scan(repo, request.branch.as_deref(), &config)?;
+    ensure!(
+        request.all_hosts || !report.worktrees.is_empty(),
+        "no checkout for that branch"
+    );
+    Ok(report)
+}
+
+fn scan(repo: &Repository, branch: Option<&str>, config: &Config) -> Result<Report> {
     let mut report = Report::default();
     let mut seen = HashSet::new();
     for tree in repo.worktrees()? {
-        if request.branch.is_some() && tree.branch != request.branch {
+        if branch.is_some() && tree.branch.as_deref() != branch {
             continue;
         }
         let scan = repo.verify(&tree).and_then(|_| {
-            measure(&tree.path, &mut seen, &mut report.total).context("cannot measure checkout")
+            let device = tree.path.metadata()?.dev();
+            let fs = rustix::fs::statvfs(&tree.path)?;
+            let before = report.total.allocated_bytes;
+            let usage = measure(&tree.path, device, &mut seen, &mut report.total)
+                .context("cannot measure checkout")?;
+            let volume = report.volumes.entry(device).or_insert(Volume {
+                free_bytes: fs.f_bavail.saturating_mul(fs.f_frsize),
+                ..Volume::default()
+            });
+            volume.allocated_bytes += report.total.allocated_bytes - before;
+            Ok((device, usage))
         });
-        let (usage, error) = match scan {
-            Ok(usage) => (Some(usage), None),
-            Err(err) => (None, Some(format!("{err:#}"))),
+        let (device, usage, error) = match scan {
+            Ok((device, usage)) => (Some(device), Some(usage), None),
+            Err(err) => (None, None, Some(format!("{err:#}"))),
         };
-        report.worktrees.push(Row { tree, usage, error });
+        report.worktrees.push(Row {
+            tree,
+            usage,
+            error,
+            device,
+        });
     }
-    ensure!(!report.worktrees.is_empty(), "no checkout for that branch");
+    for volume in report.volumes.values_mut() {
+        volume.limits(
+            config.budget_gib.filter(|_| branch.is_none()),
+            config.min_free_gib,
+        );
+    }
     Ok(report)
 }

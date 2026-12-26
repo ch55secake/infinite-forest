@@ -1,0 +1,162 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::ErrorKind,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
+
+use anyhow::{Context, Result, ensure};
+use clap::Args;
+use rmcp::schemars;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::git::Repository;
+
+#[derive(Args, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct List {
+    /// Include the other checkouts configured for this repository over SSH.
+    #[arg(long)]
+    #[serde(default)]
+    pub all_hosts: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default)]
+    pub hosts: BTreeMap<String, Remote>,
+    pub budget_gib: Option<u64>,
+    pub min_free_gib: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remote {
+    repository: PathBuf,
+    root: Option<PathBuf>,
+}
+
+impl Config {
+    pub fn load(repo: &Repository) -> Result<Self> {
+        let path = repo.common().join("infinite-forest-hosts.json");
+        match fs::read(&path) {
+            Ok(data) => {
+                serde_json::from_slice(&data).with_context(|| format!("invalid {}", path.display()))
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+pub fn quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+impl Remote {
+    pub fn call<T: DeserializeOwned>(
+        &self,
+        host: &str,
+        args: &[&str],
+        input: Option<fs::File>,
+    ) -> Result<T> {
+        ensure!(
+            host != "local"
+                && !host.is_empty()
+                && !host.starts_with('-')
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+            "expected an SSH host alias"
+        );
+        ensure!(
+            self.repository.is_absolute(),
+            "remote repository must be absolute"
+        );
+        let mut parts = vec![
+            "inforest",
+            "--json",
+            "-C",
+            self.repository.to_str().context("invalid remote path")?,
+        ];
+        if let Some(root) = &self.root {
+            ensure!(root.is_absolute(), "remote worktree root must be absolute");
+            parts.extend(["--root", root.to_str().context("invalid remote root")?]);
+        }
+        parts.extend(args);
+        let command = parts.into_iter().map(quote).collect::<Vec<_>>().join(" ");
+        let result = Command::new("ssh")
+            .args([
+                "-T",
+                "-oBatchMode=yes",
+                "-oConnectTimeout=10",
+                "-oServerAliveInterval=15",
+                "-oServerAliveCountMax=2",
+                "--",
+                host,
+            ])
+            .arg(command)
+            .stdin(input.map(Stdio::from).unwrap_or_else(Stdio::null))
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "ssh {host}: {}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        );
+        serde_json::from_slice(&result.stdout).context("invalid remote inforest response")
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Scope<T> {
+    Local(T),
+    Fleet { hosts: Vec<Host<T>> },
+}
+
+#[derive(Serialize)]
+pub struct Host<T> {
+    host: String,
+    data: Option<T>,
+    error: Option<String>,
+}
+
+impl<T: DeserializeOwned> Scope<T> {
+    pub fn collect(repo: &Repository, all_hosts: bool, local: T, args: &[&str]) -> Result<Self> {
+        if !all_hosts {
+            return Ok(Self::Local(local));
+        }
+        let mut hosts = vec![Host {
+            host: "local".into(),
+            data: Some(local),
+            error: None,
+        }];
+        for (host, remote) in Config::load(repo)?.hosts {
+            let (data, error) = match remote.call(&host, args, None) {
+                Ok(data) => (Some(data), None),
+                Err(e) => (None, Some(format!("{e:#}"))),
+            };
+            hosts.push(Host { host, data, error });
+        }
+        Ok(Self::Fleet { hosts })
+    }
+
+    pub fn print(self, render: impl Fn(T)) {
+        match self {
+            Self::Local(data) => render(data),
+            Self::Fleet { hosts } => {
+                for host in hosts {
+                    println!("{}:", host.host);
+                    if let Some(data) = host.data {
+                        render(data);
+                    }
+                    if let Some(error) = host.error {
+                        eprintln!("{} unavailable: {error}", host.host);
+                    }
+                }
+            }
+        }
+    }
+}

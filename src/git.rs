@@ -7,12 +7,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-mod cow;
+pub(crate) mod cow;
 pub use cow::Cloned;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Worktree {
     pub path: PathBuf,
     pub head: Option<String>,
@@ -24,7 +24,7 @@ pub struct Worktree {
     pub prunable: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum Checkout {
     Full,
@@ -52,7 +52,7 @@ pub struct Repository {
     common: PathBuf,
 }
 
-fn git(directory: &Path) -> Command {
+pub(crate) fn git(directory: &Path) -> Command {
     let mut cmd = Command::new("git");
     // A hook or an agent may have inherited a different worktree's environment.
     for key in [
@@ -71,7 +71,7 @@ fn git(directory: &Path) -> Command {
     cmd
 }
 
-fn bytes(command: &mut Command) -> Result<Vec<u8>> {
+pub(crate) fn bytes(command: &mut Command) -> Result<Vec<u8>> {
     let result = command.output().context("could not start git")?;
     ensure!(
         result.status.success(),
@@ -81,7 +81,7 @@ fn bytes(command: &mut Command) -> Result<Vec<u8>> {
     Ok(result.stdout)
 }
 
-fn output(command: &mut Command) -> Result<String> {
+pub(crate) fn output(command: &mut Command) -> Result<String> {
     let mut text = String::from_utf8(bytes(command)?).context("Git returned non-UTF-8 data")?;
     if text.ends_with('\n') {
         text.pop();
@@ -220,6 +220,14 @@ pub fn expand(path: &Path, directories: &[String], all: bool) -> Result<Checkout
 }
 
 impl Repository {
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn common(&self) -> &Path {
+        &self.common
+    }
+
     pub fn open(directory: &Path) -> Result<Self> {
         let directory = directory
             .canonicalize()
@@ -230,12 +238,16 @@ impl Repository {
 
     // All clients of all linked checkouts contend on the same advisory lock.
     pub fn lock(&self) -> Result<File> {
-        let file = File::options()
-            .create(true)
-            .append(true)
-            .open(self.common.join("infinite-forest.lock"))?;
+        let file = self.lock_file()?;
         file.lock()?;
         Ok(file)
+    }
+
+    pub fn lock_file(&self) -> Result<File> {
+        Ok(File::options()
+            .create(true)
+            .append(true)
+            .open(self.common.join("infinite-forest.lock"))?)
     }
 
     pub fn worktrees(&self) -> Result<Vec<Worktree>> {
@@ -368,7 +380,7 @@ impl Repository {
             return Ok((tree, Cloned::default()));
         }
         self.admin(destination)?;
-        let cloned = populate(destination, &oid, sparse, seed).with_context(|| {
+        let cloned = populate(self, destination, &oid, sparse, seed).with_context(|| {
             format!(
                 "could not populate {}; inspect it with Git",
                 destination.display()
@@ -399,6 +411,7 @@ impl Repository {
 }
 
 fn populate(
+    repo: &Repository,
     path: &Path,
     oid: &str,
     sparse: Option<&[String]>,
@@ -420,7 +433,7 @@ fn populate(
     // applies skip-worktree bits even for an inherited non-sparse index.
     output(git(path).args(["read-tree", "-m", oid]))?;
     output(git(path).args(["read-tree", "-mu", oid]))?;
-    let cloned = seed.install(path)?;
+    let cloned = seed.install(repo, path)?;
     if cloned.files > 0 {
         output(git(path).args(["update-index", "--ignore-missing", "--refresh"]))?;
     }

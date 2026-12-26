@@ -6,8 +6,13 @@ use rmcp::{
 use serde::Serialize;
 use serde_json::json;
 
-use crate::storage::Storage;
 use crate::workspace::{Acquire, Expand, Release, Workspaces};
+use crate::{
+    cache,
+    fleet::List,
+    review::Review,
+    storage::{Optimize, Storage},
+};
 
 pub fn serve(workspaces: Workspaces) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
@@ -41,11 +46,41 @@ async fn respond<T: Serialize>(
 #[tool_router(server_handler)]
 impl Server {
     #[tool(
+        description = "Resume a managed branch on a configured SSH host, including staged, unstaged and nonignored untracked files. Release the local assignment after verification."
+    )]
+    async fn move_worktree(
+        &self,
+        Parameters(request): Parameters<crate::workspace::Move>,
+    ) -> CallToolResult {
+        let repo = self.0.clone();
+        respond(move || repo.move_to(request)).await
+    }
+
+    #[tool(
         description = "List this repository's Git worktrees, including checkouts created by other tools."
     )]
-    async fn inspect(&self) -> CallToolResult {
+    async fn inspect(&self, Parameters(request): Parameters<List>) -> CallToolResult {
         let repo = self.0.clone();
-        respond(move || repo.inspect()).await
+        respond(move || repo.inspect(request)).await
+    }
+
+    #[tool(description = "Read a committed file, list a tree or show a diff without a checkout.")]
+    async fn review(&self, Parameters(request): Parameters<Review>) -> CallToolResult {
+        let repo = self.0.clone();
+        respond(move || repo.review(request)).await
+    }
+
+    #[tool(description = "Get environment variables for shared native dependency caches.")]
+    async fn cache(&self) -> CallToolResult {
+        respond(cache::environment).await
+    }
+
+    #[tool(
+        description = "Preview per-volume budgets and idle cache candidates without deleting files."
+    )]
+    async fn optimize(&self, Parameters(request): Parameters<Optimize>) -> CallToolResult {
+        let repo = self.0.clone();
+        respond(move || repo.optimize(request)).await
     }
 
     #[tool(
