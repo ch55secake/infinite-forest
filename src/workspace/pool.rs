@@ -12,6 +12,7 @@ use tempfile::NamedTempFile;
 
 use super::{RECORD_FILE, Workspaces};
 use crate::git::{Checkout, Target, Worktree, bytes, check_idle, checkout, git};
+use crate::parallel;
 
 const SLOT_FILE: &str = "infinite-forest-pool-v1.json";
 const LIMIT: usize = 8;
@@ -145,13 +146,17 @@ impl Workspaces {
             ready: Vec::new(),
             unavailable: Vec::new(),
         };
-        for tree in &trees {
-            if let Some((admin, slot)) = self.slot(tree, &root) {
-                if slot.head == target.head && ready(tree, &admin, &target.head).unwrap_or(false) {
-                    pool.ready.push(tree.path.clone());
-                } else {
-                    pool.unavailable.push(tree.path.clone());
-                }
+        let slots = parallel::map(trees, |tree| {
+            let (admin, slot) = self.slot(&tree, &root)?;
+            let usable =
+                slot.head == target.head && ready(&tree, &admin, &target.head).unwrap_or(false);
+            Some((tree.path, usable))
+        });
+        for (path, usable) in slots.into_iter().flatten() {
+            if usable {
+                pool.ready.push(path);
+            } else {
+                pool.unavailable.push(path);
             }
         }
         while pool.ready.len() < requested && pool.ready.len() + pool.unavailable.len() < LIMIT {

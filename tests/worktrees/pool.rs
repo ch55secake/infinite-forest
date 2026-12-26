@@ -121,7 +121,13 @@ fn pool_skips_hidden_dirty_locked_and_replaced_slots_and_external_worktrees() {
     assert_eq!(fs::read(slots[2].join("tracked")).unwrap(), b"hidden");
     assert_eq!(git(slots[5], &["show", ":tracked"]), "staged");
     let top_up = repo.run(&["prewarm", "--count", "8"]);
-    assert_eq!(top_up["unavailable"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        top_up["unavailable"],
+        json!([slots[0], slots[1], slots[2], slots[3], slots[5]])
+    );
     assert_eq!(top_up["created"], 3);
-    assert_eq!(repo.run(&["prewarm", "--count", "8"])["created"], 0);
+    let again = repo.run(&["prewarm", "--count", "8"]);
+    assert_eq!(again["created"], 0);
+    assert_eq!(again["ready"], top_up["ready"]);
+    assert_eq!(again["unavailable"], top_up["unavailable"]);
 }
