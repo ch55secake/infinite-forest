@@ -72,12 +72,18 @@ Hold the profile locks, stage independent file clones outside the worktree,
 and install the cache without replacement. Skip cloning if a required check
 fails. The package managers own their download stores; Nova owns its replicas.
 
+## Storage budgets
+
+Budgets use allocated bytes and filesystem free
+space. Candidate selection is advisory: exclude assigned, externally owned,
+locked, incomplete and unknown-activity checkouts.
+
 ## Storage report
 
 The on-demand scan uses Git's index and ignore rules plus filesystem metadata.
 It counts materialized files and symlinks, without following links. Git
 administration, directory overhead and the shared object store are outside
-the totals. Nested repositories, special files and entries that disappear
+the totals. Nested repositories, other devices, special files and entries that disappear
 during inspection contribute to `skipped`. A scan is a live sample.
 
 Sizes are file lengths and allocated 512-byte blocks. Deduplicate by device

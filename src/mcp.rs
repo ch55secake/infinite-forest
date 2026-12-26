@@ -7,7 +7,11 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::workspace::{Acquire, Expand, Release, Workspaces};
-use crate::{cache, review::Review, storage::Storage};
+use crate::{
+    cache,
+    review::Review,
+    storage::{Optimize, Storage},
+};
 
 pub fn serve(workspaces: Workspaces) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
@@ -57,6 +61,14 @@ impl Server {
     #[tool(description = "Get environment variables for shared native dependency caches.")]
     async fn cache(&self) -> CallToolResult {
         respond(cache::environment).await
+    }
+
+    #[tool(
+        description = "Preview per-volume budgets and idle cache candidates without deleting files."
+    )]
+    async fn optimize(&self, Parameters(request): Parameters<Optimize>) -> CallToolResult {
+        let repo = self.0.clone();
+        respond(move || repo.optimize(request)).await
     }
 
     #[tool(
