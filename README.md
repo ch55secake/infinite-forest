@@ -104,6 +104,16 @@ Git can remove ignored files when reapplying sparse rules. Inspect any path
 it reports. Release and reuse preserve the selection. If an existing checkout
 excludes a requested directory, acquire it without `--sparse`, then expand it.
 
+## Review without a checkout
+
+Read committed content directly from Git. Local edits do not affect the result.
+
+```sh
+inforest review origin/main                       # list files
+inforest review origin/main --file src/main.rs    # UTF-8 contents
+inforest review HEAD --base origin/main           # diff between commits
+```
+
 ## See what takes up space
 
 `inforest storage` scans all registered worktrees. Pass a branch name to scan
@@ -173,6 +183,8 @@ clients using `mcpServers`:
    to add directories, or replace `directories` with `"all":true` for everything.
 4. Call `storage` with `{"branch":"feature/test"}` to measure the checkout.
 5. Call `release` with `{"assignment":"<saved ID>"}` when finished.
+
+Use `review` with a `revision` and optional `file` or `base`.
 
 Tool failures set `isError` and return `structuredContent.error`. Disconnecting
 does not release an assignment. Retry `acquire` with the original arguments
