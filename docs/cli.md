@@ -1,0 +1,204 @@
+# Using inforest
+
+Run commands from any worktree. Use `-C` to select another repository,
+for example `inforest -C /path/to/repo list`. Run `inforest --help` to list
+commands or `inforest acquire --help` for the options on a single command.
+
+## Branches and sessions
+
+```sh
+inforest list
+inforest acquire fix/login --session alex --base origin/main
+```
+
+Use `--base` only when creating a branch. It defaults to the current `HEAD`.
+An existing local branch keeps its tip. New worktrees go in `~/.forest/worktrees`.
+To change that, set `FOREST_WORKTREE_ROOT` or pass `--root` with a directory
+outside the repository's checkouts. `inforest` finds existing worktrees
+through Git, even if you change the root.
+
+The **session** is a name you choose for each writer. Pass `--session` or
+set `FOREST_SESSION`. The **assignment** is the ID `inforest` returns for
+that reservation. `acquire` prints the absolute path to stdout and the
+release command, including the ID, to stderr.
+
+- **Resume:** Repeat `acquire` with the same branch, session and `--base`
+  (if used) to recover the path and assignment ID.
+- **Switch writers:** Stop editing and run the printed `inforest release`
+  command. The next writer gets a new ID and the existing files, including
+  uncommitted, untracked and ignored files. An old ID can't release a new
+  assignment.
+- **Work in parallel:** Use a separate branch and session for each writer.
+  `inforest` rejects competing requests for a busy branch. Other Git clients
+  can still edit files or switch branches.
+
+`inforest list` includes external worktrees. `acquire` won't take over an
+external, locked or missing checkout. If the branch or directory changed,
+inspect `git worktree list` before retrying.
+
+## Sparse checkouts
+
+```sh
+inforest acquire docs/setup --session sam --sparse docs --sparse "web app"
+```
+
+Repeat `--sparse` for each directory, relative to the repository root.
+Git also includes files directly in each parent directory. Use `--sparse`
+alone for root files only. Without the flag, Git can inherit the current
+worktree's sparse selection. `inforest list` shows the active selection.
+
+To add directories or switch to a full checkout, set `assignment` to the
+ID printed by `acquire`:
+
+```sh
+inforest expand "$assignment" src tests
+inforest expand "$assignment" --all
+```
+
+If `expand` reports local files outside the selection, inspect them first.
+Git can remove ignored files when it reapplies sparse rules. Release preserves
+the selection. If a worktree excludes a directory you need, acquire it without
+`--sparse`, then expand it.
+
+## Prewarm worktrees
+
+From a full checkout, prepare detached worktrees for upcoming tasks:
+
+```sh
+inforest prewarm --count 2 --base origin/main
+inforest acquire fix/search --session sam --base origin/main
+```
+
+`prewarm` tops up to the requested count (default two at `HEAD`). Add `--watch`
+to refill every five seconds in the foreground. Stop with Ctrl-C. With `--json`,
+watch mode prints one object per change.
+
+`acquire` uses a clean worktree under the same root at the exact starting
+commit, or creates one if none matches. Sparse requests, `--no-copy-on-write`
+and incoming SSH transfers bypass the pool. Released worktrees stay with
+their branches.
+
+Each repository can have eight pooled worktrees per root. Locked, edited
+and outdated entries count toward the limit. Inspect skipped paths with Git.
+Remove an unused clean worktree with `git worktree remove <path>`.
+
+## Review commits
+
+Read committed content without creating a worktree or including local edits:
+
+```sh
+inforest review origin/main                       # list files
+inforest review origin/main --file src/main.rs    # read a UTF-8 file
+inforest review HEAD --base origin/main           # compare commits
+```
+
+## Shared files and build caches
+
+Keep worktrees on the same volume to share disk blocks until files change.
+`inforest` uses copy-on-write on APFS and Linux filesystems with reflink
+support, including Btrfs and some XFS volumes. Git writes the remaining
+files. New worktrees don't inherit local edits or untracked files. Use
+`--no-copy-on-write` to have Git write every file.
+
+To share Cargo, pnpm, npm, uv and pip download caches, run this in a POSIX shell:
+
+```sh
+eval "$(inforest cache)"
+```
+
+Existing cache paths take precedence. Defaults are `~/.cargo` and directories
+under `~/.forest/cache` (`FOREST_CACHE_ROOT`). Build and install directories
+remain separate. `inforest --json cache` returns the environment as a map.
+
+To reuse a trusted local Cargo build, run from the checkout that built it:
+
+```sh
+inforest acquire fix/build --session sam --warm
+```
+
+`--warm` clones compiler output, fingerprints and incremental data from
+`target/debug`, which can include executable code. Both worktrees must be
+clean, full and at the same commit, with a tracked `Cargo.lock`, an ignored
+`target/` and matching `rustc -vV`. If the cache is busy or incompatible,
+`inforest` reports why it started cold. Cargo checks freshness on the next build.
+
+## Disk usage
+
+```sh
+inforest storage
+inforest storage fix/login
+inforest optimize --preview --min-free-gib 30 --budget-gib 80
+```
+
+`storage` measures all registered worktrees or one branch. It separates
+tracked and untracked files, Cargo caches, build artifacts and other ignored
+files. `optimize --preview` ranks idle Cargo caches for review. Neither
+command deletes files.
+
+In JSON, each category reports `files`, `logical_bytes`, `allocated_bytes`
+and `private_bytes`. Shared blocks can count toward allocated space. Private
+bytes exclude shared data and are `null` if the filesystem can't measure them.
+Hard links count once per worktree and once in the combined total. Unavailable
+worktrees return `usage: null` and an `error`. See [how sizes are measured](design.md#storage-report).
+
+For repeated scans, use `inforest storage --incremental` or
+`inforest optimize --preview --incremental`. Only private-byte estimates
+for unchanged files can be reused, for up to 60 seconds. `reused_files`
+reports how many. Edits in another worktree can change which blocks are shared.
+Use `inforest storage --refresh` to replace the estimates. Plain scans bypass the cache.
+
+## SSH hosts
+
+On each machine, put `infinite-forest-hosts.json` in the directory printed
+by `git rev-parse --path-format=absolute --git-common-dir`. Use SSH aliases,
+absolute remote paths and the same `inforest` version on each host's
+noninteractive `PATH`.
+
+```json
+{
+  "budget_gib": 100,
+  "min_free_gib": 25,
+  "hosts": {
+    "aegis": {"repository": "/home/me/project", "root": "/home/me/tasks"}
+  }
+}
+```
+
+The limits are optional and apply per volume on each machine. `storage`
+flags volumes over budget or below the free-space limit. An unreachable
+host reports an error alongside the other results.
+
+```sh
+inforest list --all-hosts
+inforest storage --all-hosts
+inforest optimize --preview --all-hosts
+```
+
+### Move a task
+
+The destination needs a clone with shared history and a free branch name.
+Resolve conflicts, submodules and special index entries first. Clean sparse
+checkouts keep their selection; expand modified ones before moving.
+
+Stop editing and supply the assignment ID from `acquire`:
+
+```sh
+inforest move fix/login --host aegis --assignment "$assignment"
+```
+
+The transfer includes local commits, staged and unstaged changes, and
+**all nonignored untracked files**. Ignored caches stay local. Git filters
+apply as on checkout.
+
+Continue with the returned path and assignment on the destination. `inforest`
+releases the local assignment after verification and leaves the original files
+in place. If the connection drops, retry the same command before editing either copy.
+
+## Install without Homebrew
+
+- **Binary:** Download the `darwin` or `linux` archive for your CPU (`arm64`
+  or `amd64`) from [GitHub Releases](https://github.com/ch55secake/infinite-forest/releases/latest).
+  Verify it against `checksums.txt`, extract `inforest` and put it on your `PATH`.
+- **Source:** From this repository with stable Rust, run `cargo install --locked --path .`.
+  With Nix, `nix develop` provides the toolchain and `nix develop -c make check`
+  runs the project checks.
