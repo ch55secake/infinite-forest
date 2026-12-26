@@ -15,22 +15,24 @@ use rustix::fs::{CWD, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with}
 use serde::Serialize;
 use tempfile::TempDir;
 
-use super::{bytes, git, output};
+use super::{Repository, bytes, git, output};
 
 #[derive(Default, Serialize)]
 pub struct Cloned {
     pub files: u64,
     pub logical_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<PathBuf>,
 }
 
 pub(super) struct Seed {
-    source: File,
-    index: Vec<u8>,
+    caller: PathBuf,
     scratch: TempDir,
     permissions: u32,
 }
 
 const INDEX: [&str; 5] = ["ls-files", "--stage", "--sparse", "-t", "-z"];
+const RAW: &str = ":(attr:!filter !working-tree-encoding !ident !crlf !text !eol)";
 
 struct Snapshot<'a> {
     temp: PathBuf,
@@ -40,17 +42,12 @@ struct Snapshot<'a> {
 }
 
 impl Seed {
-    // Probe before changing how Git creates the worktree. A bare repository,
-    // another volume or a filesystem without native clones uses normal Git.
+    // Probe before changing how Git creates the worktree.
     pub fn prepare(directory: &Path, destination: &Path) -> Result<Self> {
         let source = PathBuf::from(output(
             git(directory).args(["rev-parse", "--show-toplevel"]),
         )?);
         let root = destination.parent().context("missing worktree root")?;
-        ensure!(
-            source.metadata()?.dev() == root.metadata()?.dev(),
-            "different volumes"
-        );
         let scratch = tempfile::Builder::new()
             .permissions(Permissions::from_mode(0o700))
             .tempdir_in(root)?;
@@ -65,14 +62,13 @@ impl Seed {
         let permissions = probe.metadata()?.mode() & 0o777;
         clone_file(&probe, &scratch.path().join("clone"), permissions)?;
         Ok(Self {
-            source: File::open(&source)?,
-            index: bytes(git(&source).args(INDEX))?,
+            caller: source,
             scratch,
             permissions,
         })
     }
 
-    pub fn install(self, destination: &Path) -> Result<Cloned> {
+    pub fn install(self, repo: &Repository, destination: &Path) -> Result<Cloned> {
         let mut cloned = Cloned::default();
         let crlf =
             output(git(destination).args(["config", "--bool", "--default=false", "core.autocrlf"]));
@@ -82,19 +78,74 @@ impl Seed {
 
         // Match complete index records (mode, blob, stage and raw path). Git
         // handles all conversions, symlinks, gitlinks and sparse exclusions.
-        let tracked: HashSet<_> = self.index.split(|&b| b == 0).collect();
-        let target_index = bytes(git(destination).args(INDEX).args([
-            "--",
-            ":(attr:!filter !working-tree-encoding !ident !crlf !text !eol)",
-        ]))?;
+        let target_index = bytes(git(destination).args(INDEX).args(["--", RAW]))?;
+        let wanted: HashSet<_> = target_index
+            .split(|&b| b == 0)
+            .filter(|entry| entry.starts_with(b"H 100644 ") || entry.starts_with(b"H 100755 "))
+            .collect();
+        if wanted.is_empty() {
+            return Ok(cloned);
+        }
         let target = File::open(destination)?;
-        let entries = target_index.split(|&b| b == 0).enumerate();
-        let mut staged = Vec::new();
-        for (slot, entry) in entries {
-            if !tracked.contains(entry) {
+        let device = target.metadata()?.dev();
+        let mut trees = repo.worktrees()?;
+        trees.sort_by_key(|t| t.path != self.caller);
+        let mut best = Vec::new();
+        let mut donor = None;
+        for tree in trees {
+            if tree.path == destination || tree.locked || repo.verify(&tree).is_err() {
                 continue;
             }
-            if let Some(snapshot) = self.snapshot(slot, entry) {
+            let Ok(dir) = File::open(&tree.path) else {
+                continue;
+            };
+            if dir.metadata()?.dev() != device {
+                continue;
+            }
+            let Ok(index) = bytes(git(&tree.path).args(INDEX)) else {
+                continue;
+            };
+            let matches: Vec<_> = index
+                .split(|&b| b == 0)
+                .filter_map(|line| wanted.get(line).copied())
+                .collect();
+            if matches.len() <= best.len() {
+                continue;
+            }
+            let Ok(dirty) = bytes(git(&tree.path).args([
+                "diff-files",
+                "--name-only",
+                "-z",
+                "--no-ext-diff",
+                "--",
+                RAW,
+            ])) else {
+                continue;
+            };
+            let dirty: HashSet<_> = dirty.split(|&b| b == 0).collect();
+            let matches: Vec<_> = matches
+                .into_iter()
+                .filter(|entry| {
+                    entry
+                        .splitn(2, |&b| b == b'\t')
+                        .nth(1)
+                        .is_some_and(|name| !dirty.contains(name))
+                })
+                .collect();
+            if matches.len() > best.len() {
+                donor = Some((tree.path, dir));
+                best = matches;
+                if best.len() == wanted.len() {
+                    break;
+                }
+            }
+        }
+        let Some((source_path, source)) = donor else {
+            return Ok(cloned);
+        };
+        let mut staged = Vec::new();
+        for (slot, entry) in best.into_iter().enumerate() {
+            if let Some(snapshot) = self.snapshot(&source, slot, entry) {
                 staged.push(snapshot);
             }
         }
@@ -123,10 +174,13 @@ impl Seed {
                 cloned.logical_bytes += file.size;
             }
         }
+        if cloned.files > 0 {
+            cloned.source = Some(source_path);
+        }
         Ok(cloned)
     }
 
-    fn snapshot<'a>(&self, slot: usize, entry: &'a [u8]) -> Option<Snapshot<'a>> {
+    fn snapshot<'a>(&self, source: &File, slot: usize, entry: &'a [u8]) -> Option<Snapshot<'a>> {
         // `ls-files -t --stage -z`: H <mode> <blob> <stage>\t<raw path>
         let (mode, rest) = if let Some(rest) = entry.strip_prefix(b"H 100644 ") {
             (0o666, rest)
@@ -137,7 +191,7 @@ impl Seed {
         let blob = fields.next()?.strip_suffix(b" 0")?;
         let path = Path::new(OsStr::from_bytes(fields.next()?));
         let temp = self.scratch.path().join(slot.to_string());
-        let size = stage(&self.source, path, &temp, mode & self.permissions).ok()?;
+        let size = stage(source, path, &temp, mode & self.permissions).ok()?;
         Some(Snapshot {
             temp,
             path,
@@ -192,12 +246,15 @@ fn stage(root: &File, name: &Path, temp: &Path, mode: u32) -> Result<u64> {
 
 #[cfg(target_os = "macos")]
 fn clone_file(source: &File, temp: &Path, mode: u32) -> Result<()> {
-    use rustix::fs::{CloneFlags, fclonefileat, flistxattr_query};
+    use rustix::fs::{CloneFlags, fclonefileat, flistxattr};
 
     fclonefileat(source, CWD, temp, CloneFlags::NOOWNERCOPY)?;
-    // Unlike FICLONE, APFS also clones extended attributes and permissions.
+    // macOS can attach provenance to every new file, including the probe.
+    // Keep that OS-managed marker; reject resource forks and other local data.
+    let mut names = [0u8; 64];
+    let len = flistxattr(File::open(temp)?, &mut names[..])?;
     ensure!(
-        flistxattr_query(File::open(temp)?)? == 0,
+        len == 0 || &names[..len] == b"com.apple.provenance\0",
         "local extended attributes"
     );
     fs::set_permissions(temp, Permissions::from_mode(mode))?;

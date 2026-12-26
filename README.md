@@ -64,8 +64,9 @@ changes, inspect the live Git registration before retrying.
 Linked worktrees already share Git history. New checkouts also use
 **copy-on-write** automatically on APFS and Linux filesystems that support
 reflinks, such as Btrfs and reflink-enabled XFS. Keep `--root` on the same
-volume as the checkout you run `acquire` from. Matching tracked files share
-disk blocks until edited. Each checkout is independently writable.
+volume as the repository. `inforest` looks for the registered checkout with
+the most matching files, preferring the caller on ties. Matching tracked
+files share disk blocks until edited. Each checkout is independently writable.
 
 Git writes files that can't be shared. Local edits, untracked files and build
 output are never used to populate a new checkout. Use `--no-copy-on-write`
@@ -121,7 +122,9 @@ just one. The report counts files and symlinks on disk, excluding Git metadata
 and nested repositories. It separates tracked and untracked files, estimated
 Cargo caches and artifacts, and other ignored files. It never removes files.
 
-`--json` reports `files`, `logical_bytes` and `allocated_bytes` per category.
+`--json` reports `files`, `logical_bytes`, `allocated_bytes` and `private_bytes`
+per category. The private count excludes shared file data on APFS and supported
+Linux filesystems. It is `null` when the filesystem can't establish it.
 Hard links count once per checkout and once across the combined `total`.
 Allocated blocks may be shared by copy-on-write clones, so they don't tell
 you how much space deleting a file would free. Unavailable checkouts have
@@ -140,7 +143,7 @@ inforest --json acquire feature/test --session agent-a
   "head": "f2c26ce937723a59328d88789e3a7cc18c27a2ad",
   "assignment": "dc6de437-a372-45f6-bbdb-4bd3ba916def",
   "created": true,
-  "cloned": {"files": 42, "logical_bytes": 1048576},
+  "cloned": {"files": 42, "logical_bytes": 1048576, "source": "/home/me/project"},
   "checkout": {"mode": "full"}
 }
 ```
