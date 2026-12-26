@@ -67,3 +67,142 @@ fn review_reads_commits_without_registering_or_materializing_a_checkout() {
         before
     );
 }
+
+#[test]
+fn cache_exports_share_downloads_but_not_build_directories() {
+    let repo = Repo::new();
+    let base = repo.root.join("cache's location");
+    let script = success(
+        repo.cli(&repo.main)
+            .arg("cache")
+            .env("FOREST_CACHE_ROOT", &base)
+            .env_remove("UV_CACHE_DIR")
+            .env_remove("pnpm_config_store_dir")
+            .env_remove("PNPM_CONFIG_STORE_DIR")
+            .env("CARGO_HOME", repo.main.join("../cargo"))
+            .output()
+            .unwrap(),
+    );
+    let text = success(
+        command("sh")
+            .args([
+                "-c",
+                &format!("{script}\nprintf '%s\\n' \"$UV_CACHE_DIR\" \"$CARGO_HOME\" \"$pnpm_config_store_dir\""),
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        text,
+        format!(
+            "{}/uv\n{}/../cargo\n{}/pnpm\n",
+            base.display(),
+            repo.main.display(),
+            base.display()
+        )
+    );
+    assert!(!script.contains("CARGO_TARGET_DIR"));
+}
+
+fn cargo(dir: &Path, args: &[&str]) {
+    success(
+        command("cargo")
+            .current_dir(dir)
+            .args(args)
+            .arg("--offline")
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_BUILD_BUILD_DIR")
+            .env_remove("CARGO_CACHE_RUSTC_INFO")
+            .output()
+            .unwrap(),
+    );
+}
+
+#[test]
+fn warm_build_is_independent_and_skips_busy_or_incompatible_sources() {
+    let repo = Repo::new();
+    fs::write(repo.main.join(".gitignore"), "/target/\n").unwrap();
+    fs::write(
+        repo.main.join("Cargo.toml"),
+        "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\n",
+    )
+    .unwrap();
+    fs::create_dir(repo.main.join("src")).unwrap();
+    fs::write(
+        repo.main.join("src/main.rs"),
+        "fn main() {}\n#[test] fn runs(){main()}\n",
+    )
+    .unwrap();
+    cargo(&repo.main, &["generate-lockfile"]);
+    repo.commit();
+    cargo(&repo.main, &["build", "--locked"]);
+    let profile = repo.main.join("target/debug");
+    fs::write(profile.join("notes"), "private").unwrap();
+    let lock = fs::File::open(profile.join(".cargo-lock")).unwrap();
+    lock.lock().unwrap();
+    let acquire = |branch: &str| repo.run(&["acquire", branch, "--session", "a", "--warm"]);
+    let busy = acquire("busy");
+    assert!(
+        busy["warm"]["cold"].as_str().unwrap().contains("busy"),
+        "{busy}"
+    );
+    drop(lock);
+    let claim = acquire("warm");
+    let path = Path::new(claim["path"].as_str().unwrap());
+    let debug = path.join("target/debug");
+    assert!(!debug.join("notes").exists());
+    assert!(!debug.join("fixture").exists());
+    if repo.can_clone() {
+        assert!(
+            claim["warm"]["cloned"]["files"]
+                .as_u64()
+                .is_some_and(|n| n > 0),
+            "{claim}"
+        );
+        let outputs = if debug.join("deps").is_dir() {
+            debug.join("deps")
+        } else {
+            fs::read_dir(debug.join("build/fixture"))
+                .unwrap()
+                .find_map(|dir| {
+                    let out = dir.unwrap().path().join("out");
+                    out.is_dir().then_some(out)
+                })
+                .unwrap()
+        };
+        let storage = repo.run(&["storage", "warm"]);
+        assert_eq!(
+            storage["worktrees"][0]["usage"]["cargo_cache"]["files"],
+            claim["warm"]["cloned"]["files"]
+        );
+        let entry = fs::read_dir(outputs)
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|entry| entry.path().extension().is_some_and(|ext| ext == "d"))
+            .unwrap();
+        let original = profile.join(entry.path().strip_prefix(&debug).unwrap());
+        let bytes = fs::read(&original).unwrap();
+        fs::write(entry.path(), b"independent").unwrap();
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+        fs::write(entry.path(), bytes).unwrap();
+    } else {
+        assert!(!debug.exists());
+    }
+    cargo(path, &["test", "--locked"]);
+    assert!(git(path, &["status", "--porcelain"]).is_empty());
+    fs::write(
+        repo.main.join("target/.rustc_info.json"),
+        r#"{"outputs":{}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        acquire("incompatible")["warm"]["cold"],
+        "different Rust toolchain"
+    );
+    fs::write(repo.main.join("tracked"), "dirty").unwrap();
+    assert_eq!(
+        acquire("dirty")["warm"]["cold"],
+        "checkout has local changes"
+    );
+    assert!(acquire("warm")["warm"].is_null());
+}

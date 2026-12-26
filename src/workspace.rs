@@ -12,8 +12,11 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 use crate::git::{self, Checkout, Repository, Worktree};
-use crate::review::{self, Review, Reviewed};
 use crate::storage::{self, Report, Storage};
+use crate::{
+    cache,
+    review::{self, Review, Reviewed},
+};
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +36,10 @@ pub struct Acquire {
     #[arg(long)]
     #[serde(default)]
     no_copy_on_write: bool,
+    /// Clone compatible Cargo debug caches from the trusted calling checkout.
+    #[arg(long, conflicts_with = "no_copy_on_write")]
+    #[serde(default)]
+    warm: bool,
 }
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
@@ -80,6 +87,8 @@ pub struct Acquired {
     created: bool,
     pub checkout: Checkout,
     pub cloned: git::Cloned,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warm: Option<cache::Warm>,
 }
 
 #[derive(Serialize)]
@@ -219,7 +228,9 @@ impl Workspaces {
             base,
             sparse,
             no_copy_on_write,
+            warm,
         } = request;
+        ensure!(!warm || !no_copy_on_write, "warming requires copy-on-write");
         ensure!(
             !session.trim().is_empty() && !session.contains(char::is_control),
             "supply a non-empty session ID without control characters"
@@ -300,6 +311,7 @@ impl Workspaces {
             record.save(&admin)?;
             id
         };
+        let warm = (warm && created).then(|| cache::warm(&self.repo, &tree.path, &head));
         Ok(Acquired {
             path: tree.path.clone(),
             branch,
@@ -308,6 +320,7 @@ impl Workspaces {
             created,
             checkout,
             cloned,
+            warm,
         })
     }
 

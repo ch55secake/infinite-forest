@@ -68,8 +68,8 @@ volume as the repository. `inforest` looks for the registered checkout with
 the most matching files, preferring the caller on ties. Matching tracked
 files share disk blocks until edited. Each checkout is independently writable.
 
-Git writes files that can't be shared. Local edits, untracked files and build
-output are never used to populate a new checkout. Use `--no-copy-on-write`
+Git writes files that can't be shared. Local edits and untracked files stay
+in their original checkout. Build output requires `--warm`. Use `--no-copy-on-write`
 to have Git write every file. Reusing a checkout keeps its existing files.
 
 Combine this with `--sparse` to skip entire directories. Git applies the
@@ -115,6 +115,27 @@ inforest review origin/main --file src/main.rs    # UTF-8 contents
 inforest review HEAD --base origin/main           # diff between commits
 ```
 
+## Reuse dependencies and Cargo caches
+
+Run `eval "$(inforest cache)"` in a POSIX shell to use per-machine Cargo,
+pnpm, npm, uv and pip stores across checkouts. Existing cache paths take
+precedence. Defaults are `~/.cargo` and subdirectories of `~/.forest/cache`
+(`FOREST_CACHE_ROOT`). Each checkout keeps its own build and install directories.
+Use `inforest --json cache` to get the environment as a map.
+
+To start from a trusted local Cargo build, run this **from the built checkout**:
+
+```sh
+inforest acquire feature/next --session agent-b --warm
+```
+
+For clean full checkouts at the same commit with a tracked `Cargo.lock`,
+ignored `target/` and matching `rustc -vV`, `--warm` clones compiler outputs,
+fingerprints and incremental data under `target/debug`. This can include
+executable code. Cargo checks freshness on the next build. The command
+reports a cold checkout if the cache is busy, unavailable or incompatible.
+Builds on a remote builder can supply a cache on that machine only.
+
 ## See what takes up space
 
 `inforest storage` scans all registered worktrees. Pass a branch name to scan
@@ -150,7 +171,8 @@ inforest --json acquire feature/test --session agent-a
 
 `created` describes the checkout, not the branch. `cloned` counts files and
 their logical size cloned during this call, not physical space saved. Both
-counts are zero on reuse or when no files could be shared.
+counts are zero on reuse or when no files could be shared. `--warm` on creation
+adds `warm.cloned` with separate cache counts or `warm.cold` with the reason.
 
 `inforest --json list` returns
 `worktrees` with `path`, `branch` (short local name or `null`), `head`,
@@ -188,6 +210,7 @@ clients using `mcpServers`:
 5. Call `release` with `{"assignment":"<saved ID>"}` when finished.
 
 Use `review` with a `revision` and optional `file` or `base`.
+`acquire` accepts `"warm":true`. Use `cache` with `{}`.
 
 Tool failures set `isError` and return `structuredContent.error`. Disconnecting
 does not release an assignment. Retry `acquire` with the original arguments

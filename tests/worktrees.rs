@@ -667,7 +667,7 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
     rpc(None, "notifications/initialized", json!({}));
     let tools = rpc(Some(2), "tools/list", json!({}));
     for name in [
-        "inspect", "acquire", "expand", "release", "storage", "review",
+        "inspect", "acquire", "expand", "release", "storage", "review", "cache",
     ] {
         assert!(
             tools["tools"]
@@ -736,6 +736,7 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
         call(10, "review", json!({"file":"tracked"}))["structuredContent"]["content"],
         "original"
     );
+    assert!(call(11, "cache", json!({}))["structuredContent"]["UV_CACHE_DIR"].is_string());
     drop(input);
     assert!(server.wait().unwrap().success());
     assert_eq!(
