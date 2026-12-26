@@ -69,9 +69,10 @@ inforest prewarm --count 2 --base origin/main
 inforest acquire fix/search --session sam --base origin/main
 ```
 
-`prewarm` tops up to the requested count (default two at `HEAD`). Add `--watch`
-to refill every five seconds in the foreground. Stop with Ctrl-C. With `--json`,
-watch mode prints one object per change.
+`prewarm` tops up to the requested count (default two at `HEAD`). Agents can
+keep claiming worktrees during a refill, so fewer may be ready when it finishes.
+Add `--watch` to refill every five seconds in the foreground. Stop with Ctrl-C.
+With `--json`, watch mode prints one object per change.
 
 `acquire` uses a clean worktree under the same root at the exact starting
 commit, or creates one if none matches. Sparse requests, `--no-copy-on-write`

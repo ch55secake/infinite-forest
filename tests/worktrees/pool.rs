@@ -1,6 +1,78 @@
 use super::*;
 
 #[test]
+fn a_refill_allows_claims_and_only_publishes_completed_slots() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = Repo::new();
+    let first = repo.run(&["prewarm", "--count", "1"]);
+    let hook = repo.main.join(".git/hooks/post-checkout");
+    let claim = repo.main.with_file_name("claim.json");
+    // Claim the existing slot from inside the next checkout. Guard against
+    // recursive hooks and bound the wait if the refiller holds the writer lock.
+    fs::write(
+        &hook,
+        r#"#!/bin/sh
+if mkdir "$CLAIM.once" 2>/dev/null; then
+    "$BIN" -C "$MAIN" --root "$ROOT" --json acquire during --session agent > "$CLAIM" &
+    pid=$!
+    n=0
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$n" -ge 100 ]; then kill "$pid"; exit 1; fi
+        n=$((n+1))
+        sleep 0.1
+    done
+    wait "$pid"
+fi
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = repo
+        .cli(&repo.main)
+        .env("BIN", env!("CARGO_BIN_EXE_inforest"))
+        .env("MAIN", &repo.main)
+        .env("ROOT", &repo.root)
+        .env("CLAIM", &claim)
+        .args(["--json", "prewarm", "--count", "2"])
+        .output()
+        .unwrap();
+    fs::remove_file(hook).unwrap();
+    let refill: Value = serde_json::from_str(&success(out)).unwrap();
+    let acquired: Value = serde_json::from_slice(&fs::read(claim).unwrap()).unwrap();
+    assert_eq!(acquired["path"], first["ready"][0]);
+    assert_eq!(refill["created"], 1);
+    assert_eq!(refill["ready"].as_array().unwrap().len(), 1);
+    assert_ne!(refill["ready"][0], acquired["path"]);
+    assert_eq!(repo.run(ACQUIRE)["path"], refill["ready"][0]);
+}
+
+#[test]
+fn concurrent_refillers_share_one_target() {
+    let repo = Repo::new();
+    let start = || {
+        repo.cli(&repo.main)
+            .args(["--json", "prewarm", "--count", "3"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let results = [start(), start()].map(|child| {
+        serde_json::from_str::<Value>(&success(child.wait_with_output().unwrap())).unwrap()
+    });
+    assert_eq!(results[0]["ready"], results[1]["ready"]);
+    assert_eq!(results[0]["ready"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        results
+            .iter()
+            .map(|r| r["created"].as_u64().unwrap())
+            .sum::<u64>(),
+        3
+    );
+}
+
+#[test]
 fn prewarming_tops_up_detached_slots_and_hands_them_out_once() {
     let repo = Repo::with_directories();
     repo.reject(&["prewarm", "--count", "0"]);
