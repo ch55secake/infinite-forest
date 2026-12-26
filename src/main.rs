@@ -1,4 +1,5 @@
 mod cache;
+mod fleet;
 mod git;
 mod mcp;
 mod review;
@@ -11,7 +12,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use git::Checkout;
 use serde_json::json;
-use storage::{Report, Storage};
+use storage::{Optimize, Report, Storage, Volume};
 use workspace::{Acquire, Expand, Release, Workspaces};
 
 const BIN_NAME: &str = env!("CARGO_BIN_NAME");
@@ -42,6 +43,8 @@ enum Command {
     List,
     /// Measure working files and build output without changing any checkout.
     Storage(Storage),
+    /// Preview storage pressure and idle Cargo cache candidates.
+    Optimize(Optimize),
     /// Read a committed file, tree or diff without creating a worktree.
     Review(review::Review),
     /// Print shell exports for machine-wide dependency stores.
@@ -84,6 +87,9 @@ fn private_size(bytes: Option<u64>) -> String {
 }
 
 fn print_storage(report: Report) {
+    for (id, volume) in report.volumes {
+        print_volume(id, volume);
+    }
     for row in report.worktrees {
         let branch = row.tree.branch.as_deref().unwrap_or("-");
         println!("{branch}\t{}", row.tree.path.display());
@@ -118,6 +124,26 @@ fn print_storage(report: Report) {
     );
 }
 
+fn print_volume(id: u64, volume: Volume) {
+    println!(
+        "Volume {id}: {} free · {} allocated",
+        size(volume.free_bytes),
+        size(volume.allocated_bytes),
+    );
+    if volume.excess_allocated_bytes > 0 {
+        println!(
+            "  {} over workspace budget",
+            size(volume.excess_allocated_bytes)
+        );
+    }
+    if volume.free_shortfall_bytes > 0 {
+        println!(
+            "  {} below minimum free space",
+            size(volume.free_shortfall_bytes)
+        );
+    }
+}
+
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -143,6 +169,31 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string(&review)?);
             } else {
                 print!("{}", review.content);
+            }
+        }
+        Command::Optimize(request) => {
+            let preview = workspaces.optimize(request)?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&preview)?);
+            } else {
+                for (id, volume) in preview.volumes {
+                    print_volume(id, volume);
+                }
+                if preview.candidates.is_empty() {
+                    println!("No idle cache candidates.");
+                }
+                for item in preview.candidates {
+                    println!(
+                        "Review Cargo cache on volume {}: {} private · {} allocated\t{}",
+                        item.device,
+                        private_size(item.cache.private_bytes),
+                        size(item.cache.allocated_bytes),
+                        item.path.display()
+                    );
+                }
+                for path in preview.unavailable {
+                    println!("Unavailable: {}", path.display());
+                }
             }
         }
         Command::List => {

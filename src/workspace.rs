@@ -12,7 +12,7 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 use crate::git::{self, Checkout, Repository, Worktree};
-use crate::storage::{self, Report, Storage};
+use crate::storage::{self, Optimize, Preview, Report, Storage};
 use crate::{
     cache,
     review::{self, Review, Reviewed},
@@ -180,7 +180,11 @@ impl Workspaces {
     }
 
     pub fn storage(&self, request: Storage) -> Result<Report> {
-        storage::report(&self.repo, request)
+        storage::report(&self.repo, &request)
+    }
+
+    pub fn optimize(&self, request: Optimize) -> Result<Preview> {
+        storage::preview(&self.repo, self.inspect()?, &request)
     }
 
     pub fn review(&self, request: Review) -> Result<Reviewed> {

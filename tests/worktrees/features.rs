@@ -206,3 +206,53 @@ fn warm_build_is_independent_and_skips_busy_or_incompatible_sources() {
     );
     assert!(acquire("warm")["warm"].is_null());
 }
+
+#[test]
+fn budget_preview_ignores_assignments_and_locked_profiles_and_preserves_files() {
+    let repo = Repo::new();
+    fs::write(repo.main.join(".gitignore"), "/target/\n").unwrap();
+    repo.commit();
+    let claim = repo.run(ACQUIRE);
+    let profile = Path::new(claim["path"].as_str().unwrap()).join("target/debug");
+    for dir in ["deps", ".fingerprint"] {
+        fs::create_dir_all(profile.join(dir)).unwrap();
+    }
+    fs::write(profile.join("deps/lib"), b"cache").unwrap();
+    for (id, kind) in [
+        ("abcdef1234567890", "compiler"),
+        ("0123456789abcdef", "script"),
+        ("manual", "notes"),
+    ] {
+        let unit = profile.join("build/sample").join(id);
+        fs::create_dir_all(unit.join("fingerprint")).unwrap();
+        fs::create_dir_all(unit.join("out")).unwrap();
+        fs::write(unit.join("out/data"), kind).unwrap();
+        if kind == "script" {
+            fs::create_dir(unit.join("run")).unwrap();
+        }
+    }
+    fs::write(profile.join("notes"), b"keep").unwrap();
+    let lock = fs::File::create(profile.join(".cargo-lock")).unwrap();
+    fs::write(
+        repo.main.join(".git/infinite-forest-hosts.json"),
+        r#"{"budget_gib":0}"#,
+    )
+    .unwrap();
+    let preview = || repo.run(&["optimize", "--preview"]);
+    assert_eq!(preview()["candidates"], json!([]));
+    repo.run(&["release", claim["assignment"].as_str().unwrap()]);
+    lock.lock().unwrap();
+    assert_eq!(preview()["candidates"], json!([]));
+    drop(lock);
+    let result = preview();
+    let candidate = &result["candidates"][0];
+    let volume = &result["volumes"][candidate["device"].to_string()];
+    assert_eq!(candidate["over_budget"], true);
+    assert_eq!(volume["excess_allocated_bytes"], volume["allocated_bytes"]);
+    assert!(volume["allocated_bytes"].as_u64().unwrap() > 0);
+    let override_limits = repo.run(&["optimize", "--budget-gib", "1", "--min-free-gib", "0"]);
+    assert_eq!(override_limits["candidates"][0]["over_budget"], false);
+    assert_eq!(candidate["cache"]["logical_bytes"], 5 + 8);
+    assert_eq!(fs::read(profile.join("deps/lib")).unwrap(), b"cache");
+    assert_eq!(fs::read(profile.join("notes")).unwrap(), b"keep");
+}

@@ -224,6 +224,10 @@ impl Repository {
         &self.directory
     }
 
+    pub fn common(&self) -> &Path {
+        &self.common
+    }
+
     pub fn open(directory: &Path) -> Result<Self> {
         let directory = directory
             .canonicalize()

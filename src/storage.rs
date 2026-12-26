@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, TryLockError},
     io::ErrorKind,
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -12,7 +12,9 @@ use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
 use crate::cache;
+use crate::fleet::Config;
 use crate::git::{self, Repository, Worktree};
+use crate::workspace::Inventory;
 
 mod private;
 
@@ -27,6 +29,7 @@ pub struct Storage {
 pub struct Report {
     pub worktrees: Vec<Row>,
     pub total: Size,
+    pub volumes: BTreeMap<u64, Volume>,
 }
 
 #[derive(Serialize)]
@@ -35,6 +38,112 @@ pub struct Row {
     pub tree: Worktree,
     pub usage: Option<Usage>,
     pub error: Option<String>,
+    pub device: Option<u64>,
+}
+
+#[derive(Default, Serialize)]
+pub struct Volume {
+    pub free_bytes: u64,
+    pub allocated_bytes: u64,
+    pub budget_bytes: Option<u64>,
+    pub min_free_bytes: Option<u64>,
+    pub excess_allocated_bytes: u64,
+    pub free_shortfall_bytes: u64,
+    pub over_budget: bool,
+}
+
+#[derive(Args, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Optimize {
+    /// Show recommendations only. This command never removes files.
+    #[arg(long)]
+    #[serde(default)]
+    pub preview: bool,
+    /// Override the allocated workspace budget per volume.
+    #[arg(long)]
+    pub budget_gib: Option<u64>,
+    /// Override the minimum free space on each volume.
+    #[arg(long)]
+    pub min_free_gib: Option<u64>,
+}
+
+#[derive(Serialize)]
+pub struct Preview {
+    pub volumes: BTreeMap<u64, Volume>,
+    pub candidates: Vec<Candidate>,
+    pub unavailable: Vec<PathBuf>,
+}
+
+#[derive(Serialize)]
+pub struct Candidate {
+    pub path: PathBuf,
+    pub device: u64,
+    pub cache: Size,
+    pub over_budget: bool,
+}
+
+impl Volume {
+    fn limits(&mut self, budget: Option<u64>, free: Option<u64>) {
+        self.budget_bytes = budget.map(|v| v.saturating_mul(1 << 30));
+        self.min_free_bytes = free.map(|v| v.saturating_mul(1 << 30));
+        self.excess_allocated_bytes = self
+            .allocated_bytes
+            .saturating_sub(self.budget_bytes.unwrap_or(u64::MAX));
+        self.free_shortfall_bytes = self
+            .min_free_bytes
+            .unwrap_or_default()
+            .saturating_sub(self.free_bytes);
+        self.over_budget = self.excess_allocated_bytes > 0 || self.free_shortfall_bytes > 0;
+    }
+}
+
+pub fn preview(repo: &Repository, inventory: Inventory, request: &Optimize) -> Result<Preview> {
+    let mut config = Config::load(repo)?;
+    config.budget_gib = request.budget_gib.or(config.budget_gib);
+    config.min_free_gib = request.min_free_gib.or(config.min_free_gib);
+    let report = scan(repo, None, &config)?;
+    let mut candidates = Vec::new();
+    let mut unavailable = Vec::new();
+    for row in report.worktrees {
+        let (Some(usage), Some(device)) = (row.usage, row.device) else {
+            unavailable.push(row.tree.path);
+            continue;
+        };
+        if usage.cargo_cache.files == 0
+            || usage.cargo_activity != Activity::NoLockObserved
+            || usage.skipped > 0
+            || row.tree.locked
+        {
+            continue;
+        }
+        if inventory.worktrees.iter().any(|entry| {
+            entry.managed
+                && entry.session.is_none()
+                && entry.tree.path == row.tree.path
+                && entry.tree.branch == row.tree.branch
+        }) {
+            candidates.push(Candidate {
+                path: row.tree.path,
+                device,
+                cache: usage.cargo_cache,
+                over_budget: report.volumes[&device].over_budget,
+            });
+        }
+    }
+    candidates.sort_by_key(|item| {
+        let volume = &report.volumes[&item.device];
+        let priority = if volume.free_shortfall_bytes > 0 {
+            item.cache.private_bytes.unwrap_or_default()
+        } else {
+            item.cache.allocated_bytes
+        };
+        std::cmp::Reverse((item.over_budget, priority, item.cache.allocated_bytes))
+    });
+    Ok(Preview {
+        volumes: report.volumes,
+        candidates,
+        unavailable,
+    })
 }
 
 #[derive(Serialize, Clone, Copy)]
@@ -161,7 +270,7 @@ fn ignored_kind(path: &Path, profile: bool, in_cache: bool, meta: &fs::Metadata)
 
 type Inode = (u64, u64);
 
-fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<Usage> {
+fn measure(root: &Path, device: u64, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<Usage> {
     let tracked = git::files(root, &["--cached", "--sparse"])?;
     let ignored = git::files(
         root,
@@ -190,6 +299,11 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
                 Err(e) => return Err(e.into()),
             };
             let path = dir.join(entry.file_name());
+            // Never charge a nested mount's files to the checkout volume.
+            if meta.dev() != device {
+                usage.skipped += 1;
+                continue;
+            }
             if meta.is_file() && cargo_lock(&path) && !tracked.contains(&path) {
                 locks = locks.max(Some(activity(&entry.path())));
                 has_lock = true;
@@ -253,22 +367,49 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
     Ok(usage)
 }
 
-pub fn report(repo: &Repository, request: Storage) -> Result<Report> {
+pub fn report(repo: &Repository, request: &Storage) -> Result<Report> {
+    let config = Config::load(repo)?;
+    let report = scan(repo, request.branch.as_deref(), &config)?;
+    ensure!(!report.worktrees.is_empty(), "no checkout for that branch");
+    Ok(report)
+}
+
+fn scan(repo: &Repository, branch: Option<&str>, config: &Config) -> Result<Report> {
     let mut report = Report::default();
     let mut seen = HashSet::new();
     for tree in repo.worktrees()? {
-        if request.branch.is_some() && tree.branch != request.branch {
+        if branch.is_some() && tree.branch.as_deref() != branch {
             continue;
         }
         let scan = repo.verify(&tree).and_then(|_| {
-            measure(&tree.path, &mut seen, &mut report.total).context("cannot measure checkout")
+            let device = tree.path.metadata()?.dev();
+            let fs = rustix::fs::statvfs(&tree.path)?;
+            let before = report.total.allocated_bytes;
+            let usage = measure(&tree.path, device, &mut seen, &mut report.total)
+                .context("cannot measure checkout")?;
+            let volume = report.volumes.entry(device).or_insert(Volume {
+                free_bytes: fs.f_bavail.saturating_mul(fs.f_frsize),
+                ..Volume::default()
+            });
+            volume.allocated_bytes += report.total.allocated_bytes - before;
+            Ok((device, usage))
         });
-        let (usage, error) = match scan {
-            Ok(usage) => (Some(usage), None),
-            Err(err) => (None, Some(format!("{err:#}"))),
+        let (device, usage, error) = match scan {
+            Ok((device, usage)) => (Some(device), Some(usage), None),
+            Err(err) => (None, None, Some(format!("{err:#}"))),
         };
-        report.worktrees.push(Row { tree, usage, error });
+        report.worktrees.push(Row {
+            tree,
+            usage,
+            error,
+            device,
+        });
     }
-    ensure!(!report.worktrees.is_empty(), "no checkout for that branch");
+    for volume in report.volumes.values_mut() {
+        volume.limits(
+            config.budget_gib.filter(|_| branch.is_none()),
+            config.min_free_gib,
+        );
+    }
     Ok(report)
 }

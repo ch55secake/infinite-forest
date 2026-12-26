@@ -151,6 +151,24 @@ Allocated blocks may be shared by copy-on-write clones, so they don't tell
 you how much space deleting a file would free. Unavailable checkouts have
 `usage: null` and an `error`. See the [measurement details](docs/design.md#storage-report).
 
+## Set storage limits
+
+Put optional limits in `infinite-forest-hosts.json` under the directory
+printed by `git rev-parse --path-format=absolute --git-common-dir`:
+
+```json
+{"budget_gib": 100, "min_free_gib": 25}
+```
+
+```sh
+inforest optimize --preview
+inforest optimize --preview --min-free-gib 30 --budget-gib 80
+```
+
+`storage` flags volumes over the allocated workspace budget or below the
+free-space limit. `optimize` ranks idle, managed Cargo caches for review.
+It never deletes files. Limits apply per volume.
+
 ## JSON for scripts
 
 ```sh
@@ -211,6 +229,7 @@ clients using `mcpServers`:
 
 Use `review` with a `revision` and optional `file` or `base`.
 `acquire` accepts `"warm":true`. Use `cache` with `{}`.
+Use `optimize` with `{"preview":true}` to review idle caches.
 
 Tool failures set `isError` and return `structuredContent.error`. Disconnecting
 does not release an assignment. Retry `acquire` with the original arguments
