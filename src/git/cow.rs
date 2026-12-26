@@ -245,7 +245,7 @@ fn stage(root: &File, name: &Path, temp: &Path, mode: u32) -> Result<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn clone_file(source: &File, temp: &Path, mode: u32) -> Result<()> {
+pub(crate) fn clone_file(source: &File, temp: &Path, mode: u32) -> Result<()> {
     use rustix::fs::{CloneFlags, fclonefileat, flistxattr};
 
     fclonefileat(source, CWD, temp, CloneFlags::NOOWNERCOPY)?;
@@ -262,7 +262,7 @@ fn clone_file(source: &File, temp: &Path, mode: u32) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn clone_file(source: &File, temp: &Path, mode: u32) -> Result<()> {
+pub(crate) fn clone_file(source: &File, temp: &Path, mode: u32) -> Result<()> {
     let destination = fs::OpenOptions::new()
         .create_new(true)
         .write(true)

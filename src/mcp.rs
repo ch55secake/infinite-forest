@@ -6,9 +6,8 @@ use rmcp::{
 use serde::Serialize;
 use serde_json::json;
 
-use crate::review::Review;
-use crate::storage::Storage;
 use crate::workspace::{Acquire, Expand, Release, Workspaces};
+use crate::{cache, review::Review, storage::Storage};
 
 pub fn serve(workspaces: Workspaces) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
@@ -53,6 +52,11 @@ impl Server {
     async fn review(&self, Parameters(request): Parameters<Review>) -> CallToolResult {
         let repo = self.0.clone();
         respond(move || repo.review(request)).await
+    }
+
+    #[tool(description = "Get environment variables for shared native dependency caches.")]
+    async fn cache(&self) -> CallToolResult {
+        respond(cache::environment).await
     }
 
     #[tool(

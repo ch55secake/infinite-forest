@@ -1,3 +1,4 @@
+mod cache;
 mod git;
 mod mcp;
 mod review;
@@ -43,6 +44,8 @@ enum Command {
     Storage(Storage),
     /// Read a committed file, tree or diff without creating a worktree.
     Review(review::Review),
+    /// Print shell exports for machine-wide dependency stores.
+    Cache,
     /// Reserve a branch in an isolated worktree and print its location.
     Acquire(Acquire),
     /// Add directories to an assigned sparse worktree, or expand it with --all.
@@ -115,9 +118,25 @@ fn print_storage(report: Report) {
     );
 }
 
+fn quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 fn run(cli: Cli) -> Result<()> {
+    if matches!(cli.command, Command::Cache) {
+        let vars = cache::environment()?;
+        if cli.json {
+            println!("{}", serde_json::to_string(&vars)?);
+        } else {
+            for (key, value) in vars {
+                println!("export {key}={}", quote(&value));
+            }
+        }
+        return Ok(());
+    }
     let workspaces = Workspaces::open(&cli.directory, cli.root)?;
     match cli.command {
+        Command::Cache => unreachable!(),
         Command::Review(request) => {
             let review = workspaces.review(request)?;
             if cli.json {
@@ -180,6 +199,15 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string(&claim)?);
             } else {
                 println!("{}", claim.path.display());
+                match claim.warm {
+                    Some(cache::Warm::Cloned(stats)) => eprintln!(
+                        "Cargo cache: {} files ({} logical)",
+                        stats.files,
+                        size(stats.logical_bytes)
+                    ),
+                    Some(cache::Warm::Cold(reason)) => eprintln!("Cold checkout: {reason}"),
+                    None => {}
+                }
                 if let Some(source) = claim.cloned.source {
                     eprintln!(
                         "Copy-on-write: {} files ({} logical) from {}",

@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
-mod cow;
+pub(crate) mod cow;
 pub use cow::Cloned;
 
 #[derive(Debug, Serialize)]

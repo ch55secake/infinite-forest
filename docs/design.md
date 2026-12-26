@@ -65,6 +65,13 @@ Refresh the cloned entries and let `checkout-index` write the rest. This
 avoids first writing a full second copy. The `cloned` counters describe
 creation, not live shared extents. Reuse and expansion do not reclone files.
 
+Build data has a stricter trust boundary than Git blobs. Only an explicit
+`--warm` can clone a debug profile from the calling checkout. Require clean,
+identical revisions and the active compiler's identity in Cargo's cache.
+Hold the profile locks, stage independent file clones outside the worktree,
+and install the cache without replacement. Skip cloning if a required check
+fails. The package managers own their download stores; Nova owns its replicas.
+
 ## Storage report
 
 The on-demand scan uses Git's index and ignore rules plus filesystem metadata.
@@ -79,11 +86,13 @@ size or count unshared FIEMAP extents on XFS and Btrfs separately. An
 inconclusive file makes the corresponding private total unknown. A private
 byte count does not predict the space reclaimed by deleting one hard link.
 
-For ignored files, a Cargo lock file alongside `.fingerprint` and `deps`
-identifies a possible Cargo profile. Estimate `cargo_cache` from `incremental`,
-`.fingerprint` and `deps`, and `cargo_artifacts` from top-level executables and
-libraries. A final artifact takes precedence over its hard link in `deps`.
-Other ignored data stays in `ignored`. A nonblocking shared lock probe reports
+For ignored files, look for a Cargo lock alongside compiler outputs and
+fingerprints. Recognize both `deps` and `.fingerprint` and Cargo 1.100's
+`build/<package>/<unit>/out` and `fingerprint` pairs. Exclude build-script
+execution units (`run`). Count these compiler directories and `incremental`
+under `cargo_cache`, and top-level executables and libraries under
+`cargo_artifacts`. A final artifact takes precedence over its hard links.
+Other ignored data stays in `ignored`. A nonblocking exclusive lock probe reports
 `locked`, `no_lock_observed` or `unknown` for Cargo activity. An unlocked file
 does not establish that a build has stopped or that its output is disposable.
 

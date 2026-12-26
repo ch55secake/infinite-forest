@@ -11,6 +11,7 @@ use clap::Args;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
+use crate::cache;
 use crate::git::{self, Repository, Worktree};
 
 mod private;
@@ -82,9 +83,9 @@ pub struct Usage {
 #[derive(Default, Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Activity {
+    NoLockObserved,
     #[default]
     Unknown,
-    NoLockObserved,
     Locked,
 }
 
@@ -134,24 +135,17 @@ fn activity(path: &Path) -> Activity {
     let Ok(lock) = File::open(path) else {
         return Activity::Unknown;
     };
-    match lock.try_lock_shared() {
+    match lock.try_lock() {
         Ok(()) => Activity::NoLockObserved,
         Err(TryLockError::WouldBlock) => Activity::Locked,
         Err(_) => Activity::Unknown,
     }
 }
 
-fn ignored_kind(path: &Path, profile: Option<&Path>, meta: &fs::Metadata) -> Kind {
-    let Some(profile) = profile else {
-        return Kind::Ignored;
-    };
-    let relative = path.strip_prefix(profile).unwrap();
-    if ["deps", "incremental", ".fingerprint"]
-        .iter()
-        .any(|d| relative.starts_with(d))
-    {
+fn ignored_kind(path: &Path, profile: bool, in_cache: bool, meta: &fs::Metadata) -> Kind {
+    if in_cache {
         Kind::Cache
-    } else if path.parent() == Some(profile)
+    } else if profile
         && meta.is_file()
         && (meta.permissions().mode() & 0o111 != 0
             || matches!(
@@ -174,10 +168,13 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
         &["--others", "--ignored", "--exclude-standard", "--directory"],
     )?;
     let mut usage = Usage::default();
+    let mut locks: Option<Activity> = None;
     let mut links: HashMap<Inode, (Kind, Size)> = HashMap::new();
-    let mut pending = vec![(PathBuf::new(), None, false)];
-    while let Some((dir, mut profile, excluded)) = pending.pop() {
+    let mut cache_roots = HashSet::new();
+    let mut pending = vec![(PathBuf::new(), false, false)];
+    while let Some((dir, in_cache, excluded)) = pending.pop() {
         let absolute = root.join(&dir);
+        let mut has_lock = false;
         let mut entries = Vec::new();
         for entry in fs::read_dir(&absolute)? {
             let entry = entry?;
@@ -194,12 +191,16 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
             };
             let path = dir.join(entry.file_name());
             if meta.is_file() && cargo_lock(&path) && !tracked.contains(&path) {
-                usage.cargo_activity = usage.cargo_activity.max(activity(&entry.path()));
-                if absolute.join(".fingerprint").is_dir() && absolute.join("deps").is_dir() {
-                    profile = Some(dir.clone());
-                }
+                locks = locks.max(Some(activity(&entry.path())));
+                has_lock = true;
             }
             entries.push((path, meta));
+        }
+        let mut profile = false;
+        if has_lock {
+            let dirs = cache::directories(&absolute)?;
+            profile = !dirs.is_empty();
+            cache_roots.extend(dirs.iter().map(|d| dir.join(d)));
         }
         for (path, meta) in entries {
             let excluded = excluded || ignored.contains(&path);
@@ -207,7 +208,8 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
                 if root.join(&path).join(".git").try_exists()? {
                     usage.skipped += 1;
                 } else {
-                    pending.push((path, profile.clone(), excluded));
+                    let cached = in_cache || cache_roots.contains(&path);
+                    pending.push((path, cached, excluded));
                 }
                 continue;
             }
@@ -219,7 +221,7 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
             let kind = if tracked.contains(&path) {
                 Kind::Tracked
             } else if excluded {
-                ignored_kind(&path, profile.as_deref(), &meta)
+                ignored_kind(&path, profile, in_cache, &meta)
             } else {
                 Kind::Untracked
             };
@@ -240,6 +242,7 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
         }
     }
     // Each row stands alone; only the repository total deduplicates across rows.
+    usage.cargo_activity = locks.unwrap_or_default();
     total.add(usage.total);
     for (inode, (kind, size)) in links {
         usage.add(kind, size);
