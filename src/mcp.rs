@@ -57,7 +57,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Reserve a linked worktree. For small checkouts set sparse to a list of directories, or [] for root files only. Use the returned path and retry with the same session ID."
+        description = "Reserve a linked worktree. New checkouts use copy-on-write when available. Set sparse to a list of directories, or [] for root files only. Use the returned path and retry with the same session ID."
     )]
     async fn acquire(&self, Parameters(request): Parameters<Acquire>) -> CallToolResult {
         let repo = self.0.clone();

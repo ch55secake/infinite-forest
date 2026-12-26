@@ -9,6 +9,9 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
+mod cow;
+pub use cow::Cloned;
+
 #[derive(Debug, Serialize)]
 pub struct Worktree {
     pub path: PathBuf,
@@ -312,7 +315,8 @@ impl Repository {
         base: Option<&str>,
         destination: &Path,
         sparse: Option<&[String]>,
-    ) -> Result<Worktree> {
+        copy_on_write: bool,
+    ) -> Result<(Worktree, Cloned)> {
         let name = output(git(&self.directory).args(["check-ref-format", "--branch", branch]))?;
         ensure!(name == branch, "expected a literal branch name");
         let reference = format!("refs/heads/{branch}");
@@ -321,7 +325,12 @@ impl Repository {
             .output()?;
         let mut add = git(&self.directory);
         add.args(["worktree", "add"]);
-        if sparse.is_some() {
+        let seed = if copy_on_write {
+            cow::Seed::prepare(&self.directory, destination).ok()
+        } else {
+            None
+        };
+        if sparse.is_some() || seed.is_some() {
             add.arg("--no-checkout");
         }
         let start = match exists.status.code() {
@@ -354,6 +363,22 @@ impl Repository {
             add.arg(&oid);
         }
         output(&mut add)?;
+        let tree = self.added_tree(branch, &oid, destination)?;
+        if sparse.is_none() && seed.is_none() {
+            return Ok((tree, Cloned::default()));
+        }
+        self.admin(destination)?;
+        let cloned = populate(destination, &oid, sparse, seed).with_context(|| {
+            format!(
+                "could not populate {}; inspect it with Git",
+                destination.display()
+            )
+        })?;
+        // Filters and post-checkout hooks can change the live registration.
+        Ok((self.added_tree(branch, &oid, destination)?, cloned))
+    }
+
+    fn added_tree(&self, branch: &str, oid: &str, destination: &Path) -> Result<Worktree> {
         let tree = self
             .worktrees()?
             .into_iter()
@@ -361,7 +386,7 @@ impl Repository {
             .context("Git did not register the new worktree at the requested path")?;
         ensure!(
             tree.branch.as_deref() == Some(branch)
-                && tree.head.as_ref() == Some(&oid)
+                && tree.head.as_deref() == Some(oid)
                 && !tree.primary
                 && !tree.locked
                 && !tree.missing
@@ -369,23 +394,50 @@ impl Repository {
             "unexpected checkout at {}; inspect it with Git",
             destination.display()
         );
-        if let Some(directories) = sparse {
-            self.admin(destination)?;
-            // Install the cone before the first checkout. A one-tree merge
-            // populates the empty index without forcing over local files.
-            output(
-                git(destination)
-                    .args(["sparse-checkout", "set", "--cone", "--sparse-index", "--"])
-                    .args(directories),
-            )
-            .and_then(|_| output(git(destination).args(["read-tree", "-mu", "HEAD"])))
-            .with_context(|| {
-                format!(
-                    "could not populate {}; inspect it with Git",
-                    destination.display()
-                )
-            })?;
-        }
         Ok(tree)
     }
+}
+
+fn populate(
+    path: &Path,
+    oid: &str,
+    sparse: Option<&[String]>,
+    seed: Option<cow::Seed>,
+) -> Result<Cloned> {
+    if let Some(directories) = sparse {
+        output(
+            git(path)
+                .args(["sparse-checkout", "set", "--cone", "--sparse-index", "--"])
+                .args(directories),
+        )?;
+    }
+    let Some(seed) = seed else {
+        output(git(path).args(["read-tree", "-mu", oid]))?;
+        return Ok(Cloned::default());
+    };
+
+    // Load the index without writing files. Merging the same tree with -u
+    // applies skip-worktree bits even for an inherited non-sparse index.
+    output(git(path).args(["read-tree", "-m", oid]))?;
+    output(git(path).args(["read-tree", "-mu", oid]))?;
+    let cloned = seed.install(path)?;
+    if cloned.files > 0 {
+        output(git(path).args(["update-index", "--ignore-missing", "--refresh"]))?;
+    }
+    // Git leaves refreshed clones in place and checks out all remaining paths.
+    output(git(path).args(["checkout-index", "--all", "--index"]))?;
+    if sparse.is_none() {
+        // Match the post-checkout hook normally run by worktree add.
+        output(git(path).args([
+            "hook",
+            "run",
+            "--ignore-missing",
+            "post-checkout",
+            "--",
+            &"0".repeat(oid.len()),
+            oid,
+            "1",
+        ]))?;
+    }
+    Ok(cloned)
 }

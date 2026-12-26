@@ -61,9 +61,18 @@ changes, inspect the live Git registration before retrying.
 
 ## Start small
 
-Linked worktrees already share Git history. Use `--sparse` to save space on
-working files too. Git applies the selection **before** writing any tracked
-files and uses a sparse index. Choose a unique session for the task:
+Linked worktrees already share Git history. New checkouts also use
+**copy-on-write** automatically on APFS and Linux filesystems that support
+reflinks, such as Btrfs and reflink-enabled XFS. Keep `--root` on the same
+volume as the checkout you run `acquire` from. Matching tracked files share
+disk blocks until edited. Each checkout is independently writable.
+
+Git writes files that can't be shared. Local edits, untracked files and build
+output are never used to populate a new checkout. Use `--no-copy-on-write`
+to have Git write every file. Reusing a checkout keeps its existing files.
+
+Combine this with `--sparse` to skip entire directories. Git applies the
+selection **before** writing any tracked files and uses a sparse index:
 
 ```sh
 export FOREST_SESSION=docs-42
@@ -121,11 +130,16 @@ inforest --json acquire feature/test --session agent-a
   "head": "f2c26ce937723a59328d88789e3a7cc18c27a2ad",
   "assignment": "dc6de437-a372-45f6-bbdb-4bd3ba916def",
   "created": true,
+  "cloned": {"files": 42, "logical_bytes": 1048576},
   "checkout": {"mode": "full"}
 }
 ```
 
-`created` describes the checkout, not the branch. `inforest --json list` returns
+`created` describes the checkout, not the branch. `cloned` counts files and
+their logical size cloned during this call, not physical space saved. Both
+counts are zero on reuse or when no files could be shared.
+
+`inforest --json list` returns
 `worktrees` with `path`, `branch` (short local name or `null`), `head`,
 `primary`, `bare`, `locked`, `missing`, `prunable`, `managed`, `session` and
 `checkout`. A sparse checkout reports e.g. `{"mode":"sparse","directories":["docs"]}`.
@@ -152,7 +166,8 @@ clients using `mcpServers`:
 1. Call `inspect` with `{}` to see the same inventory as `list`.
 2. Call `acquire` with `{"branch":"feature/test","session":"agent-a","sparse":["src"]}`.
    Use `"sparse":[]` for root files only or omit `sparse` for Git's default.
-   Optionally supply `base`. Save `structuredContent.assignment` and use
+   Optionally supply `base` or disable cloning with `"no_copy_on_write":true`.
+   Save `structuredContent.assignment` and use
    `structuredContent.path` as the agent's working directory.
 3. Call `expand` with `{"assignment":"<saved ID>","directories":["tests"]}`
    to add directories, or replace `directories` with `"all":true` for everything.
