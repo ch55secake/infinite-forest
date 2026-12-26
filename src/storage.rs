@@ -11,6 +11,7 @@ use clap::Args;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
+use crate::cache;
 use crate::fleet::Config;
 use crate::git::{self, Repository, Worktree};
 use crate::workspace::Inventory;
@@ -258,17 +259,10 @@ fn activity(path: &Path) -> Activity {
     }
 }
 
-fn ignored_kind(path: &Path, profile: Option<&Path>, meta: &fs::Metadata) -> Kind {
-    let Some(profile) = profile else {
-        return Kind::Ignored;
-    };
-    let relative = path.strip_prefix(profile).unwrap();
-    if ["deps", "incremental", ".fingerprint"]
-        .iter()
-        .any(|d| relative.starts_with(d))
-    {
+fn ignored_kind(path: &Path, profile: bool, in_cache: bool, meta: &fs::Metadata) -> Kind {
+    if in_cache {
         Kind::Cache
-    } else if path.parent() == Some(profile)
+    } else if profile
         && meta.is_file()
         && (meta.permissions().mode() & 0o111 != 0
             || matches!(
@@ -293,9 +287,11 @@ fn measure(root: &Path, device: u64, seen: &mut HashSet<Inode>, total: &mut Size
     let mut usage = Usage::default();
     let mut locks: Option<Activity> = None;
     let mut links: HashMap<Inode, (Kind, Size)> = HashMap::new();
-    let mut pending = vec![(PathBuf::new(), None, false)];
-    while let Some((dir, mut profile, excluded)) = pending.pop() {
+    let mut cache_roots = HashSet::new();
+    let mut pending = vec![(PathBuf::new(), false, false)];
+    while let Some((dir, in_cache, excluded)) = pending.pop() {
         let absolute = root.join(&dir);
+        let mut has_lock = false;
         let mut entries = Vec::new();
         for entry in fs::read_dir(&absolute)? {
             let entry = entry?;
@@ -318,11 +314,15 @@ fn measure(root: &Path, device: u64, seen: &mut HashSet<Inode>, total: &mut Size
             }
             if meta.is_file() && cargo_lock(&path) && !tracked.contains(&path) {
                 locks = locks.max(Some(activity(&entry.path())));
-                if absolute.join(".fingerprint").is_dir() && absolute.join("deps").is_dir() {
-                    profile = Some(dir.clone());
-                }
+                has_lock = true;
             }
             entries.push((path, meta));
+        }
+        let mut profile = false;
+        if has_lock {
+            let dirs = cache::directories(&absolute)?;
+            profile = !dirs.is_empty();
+            cache_roots.extend(dirs.iter().map(|d| dir.join(d)));
         }
         for (path, meta) in entries {
             let excluded = excluded || ignored.contains(&path);
@@ -330,7 +330,8 @@ fn measure(root: &Path, device: u64, seen: &mut HashSet<Inode>, total: &mut Size
                 if root.join(&path).join(".git").try_exists()? {
                     usage.skipped += 1;
                 } else {
-                    pending.push((path, profile.clone(), excluded));
+                    let cached = in_cache || cache_roots.contains(&path);
+                    pending.push((path, cached, excluded));
                 }
                 continue;
             }
@@ -342,7 +343,7 @@ fn measure(root: &Path, device: u64, seen: &mut HashSet<Inode>, total: &mut Size
             let kind = if tracked.contains(&path) {
                 Kind::Tracked
             } else if excluded {
-                ignored_kind(&path, profile.as_deref(), &meta)
+                ignored_kind(&path, profile, in_cache, &meta)
             } else {
                 Kind::Untracked
             };

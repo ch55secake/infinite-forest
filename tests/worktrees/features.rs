@@ -160,12 +160,28 @@ fn warm_build_is_independent_and_skips_busy_or_incompatible_sources() {
                 .is_some_and(|n| n > 0),
             "{claim}"
         );
-        let entry = fs::read_dir(debug.join("deps"))
+        let outputs = if debug.join("deps").is_dir() {
+            debug.join("deps")
+        } else {
+            fs::read_dir(debug.join("build/fixture"))
+                .unwrap()
+                .find_map(|dir| {
+                    let out = dir.unwrap().path().join("out");
+                    out.is_dir().then_some(out)
+                })
+                .unwrap()
+        };
+        let storage = repo.run(&["storage", "warm"]);
+        assert_eq!(
+            storage["worktrees"][0]["usage"]["cargo_cache"]["files"],
+            claim["warm"]["cloned"]["files"]
+        );
+        let entry = fs::read_dir(outputs)
             .unwrap()
-            .next()
-            .unwrap()
+            .map(Result::unwrap)
+            .find(|entry| entry.path().extension().is_some_and(|ext| ext == "d"))
             .unwrap();
-        let original = profile.join("deps").join(entry.file_name());
+        let original = profile.join(entry.path().strip_prefix(&debug).unwrap());
         let bytes = fs::read(&original).unwrap();
         fs::write(entry.path(), b"independent").unwrap();
         assert_eq!(fs::read(&original).unwrap(), bytes);
@@ -203,6 +219,19 @@ fn budget_preview_ignores_assignments_and_locked_profiles_and_preserves_files() 
         fs::create_dir_all(profile.join(dir)).unwrap();
     }
     fs::write(profile.join("deps/lib"), b"cache").unwrap();
+    for (id, kind) in [
+        ("abcdef1234567890", "compiler"),
+        ("0123456789abcdef", "script"),
+        ("manual", "notes"),
+    ] {
+        let unit = profile.join("build/sample").join(id);
+        fs::create_dir_all(unit.join("fingerprint")).unwrap();
+        fs::create_dir_all(unit.join("out")).unwrap();
+        fs::write(unit.join("out/data"), kind).unwrap();
+        if kind == "script" {
+            fs::create_dir(unit.join("run")).unwrap();
+        }
+    }
     fs::write(profile.join("notes"), b"keep").unwrap();
     let lock = fs::File::create(profile.join(".cargo-lock")).unwrap();
     fs::write(
@@ -224,7 +253,7 @@ fn budget_preview_ignores_assignments_and_locked_profiles_and_preserves_files() 
     assert!(volume["allocated_bytes"].as_u64().unwrap() > 0);
     let override_limits = repo.run(&["optimize", "--budget-gib", "1", "--min-free-gib", "0"]);
     assert_eq!(override_limits["candidates"][0]["over_budget"], false);
-    assert_eq!(candidate["cache"]["logical_bytes"], 5);
+    assert_eq!(candidate["cache"]["logical_bytes"], 5 + 8);
     assert_eq!(fs::read(profile.join("deps/lib")).unwrap(), b"cache");
     assert_eq!(fs::read(profile.join("notes")).unwrap(), b"keep");
 }

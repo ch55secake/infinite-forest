@@ -67,6 +67,51 @@ fn directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+// Cargo 1.100 moved compiler outputs and fingerprints into per-package
+// build units. Both layouts can coexist after a toolchain upgrade. Select
+// only recognized pairs; build-script run directories can contain local data.
+pub fn directories(profile: &Path) -> Result<Vec<PathBuf>> {
+    let mut dirs = Vec::new();
+    if directory(&profile.join("deps")).is_ok() && directory(&profile.join(".fingerprint")).is_ok()
+    {
+        dirs.extend([PathBuf::from("deps"), PathBuf::from(".fingerprint")]);
+    }
+    let build = profile.join("build");
+    if directory(&build).is_ok() {
+        for package in fs::read_dir(&build)? {
+            let package = package?;
+            if !package.file_type()?.is_dir()
+                || package.file_name().as_encoded_bytes().starts_with(b".")
+            {
+                continue;
+            }
+            for unit in fs::read_dir(package.path())? {
+                let unit = unit?;
+                let name = unit.file_name();
+                let id = name.as_encoded_bytes();
+                if id.len() != 16
+                    || !id.iter().all(u8::is_ascii_hexdigit)
+                    || !unit.file_type()?.is_dir()
+                {
+                    continue;
+                }
+                let path = unit.path();
+                if directory(&path.join("fingerprint")).is_ok()
+                    && directory(&path.join("out")).is_ok()
+                    && !path.join("run").try_exists()?
+                {
+                    let relative = path.strip_prefix(profile)?;
+                    dirs.extend([relative.join("fingerprint"), relative.join("out")]);
+                }
+            }
+        }
+    }
+    if !dirs.is_empty() && directory(&profile.join("incremental")).is_ok() {
+        dirs.push("incremental".into());
+    }
+    Ok(dirs)
+}
+
 fn open(path: &Path) -> Result<File> {
     let file = File::options()
         .read(true)
@@ -78,7 +123,7 @@ fn open(path: &Path) -> Result<File> {
 
 fn copy_tree(from: &Path, to: &Path, stats: &mut Cloned) -> Result<()> {
     directory(from)?;
-    fs::create_dir(to)?;
+    fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let dest = to.join(entry.file_name());
@@ -153,7 +198,9 @@ fn seed(repo: &Repository, dest: &Path, oid: &str) -> Result<Cloned> {
         lock.try_lock().context("Cargo profile is busy")?;
         locks.push(lock);
     }
-    let info: serde_json::Value = serde_json::from_reader(open(&target.join(".rustc_info.json"))?)?;
+    let info: serde_json::Value = serde_json::from_reader(
+        open(&target.join(".rustc_info.json")).context("missing Cargo compiler metadata")?,
+    )?;
     let compiler = Command::new("rustc")
         .current_dir(dest)
         .arg("-vV")
@@ -175,14 +222,11 @@ fn seed(repo: &Repository, dest: &Path, oid: &str) -> Result<Cloned> {
     // A new, unlocked inode for this checkout, never the donor's build lock.
     File::create_new(debug.join(".cargo-lock"))?;
     let mut stats = Cloned::default();
-    for dir in ["deps", ".fingerprint", "incremental"] {
-        let path = profile.join(dir);
-        if dir == "incremental" && !path.try_exists()? {
-            continue;
-        }
-        copy_tree(&path, &debug.join(dir), &mut stats)?;
+    for dir in directories(&profile)? {
+        copy_tree(&profile.join(&dir), &debug.join(&dir), &mut stats)
+            .with_context(|| format!("could not clone {}", dir.display()))?;
     }
-    ensure!(stats.files > 0, "empty Cargo profile");
+    ensure!(stats.files > 0, "empty or unrecognized Cargo profile");
     clean(&source, oid)?;
     renameat_with(
         CWD,

@@ -102,10 +102,12 @@ size or count unshared FIEMAP extents on XFS and Btrfs separately. An
 inconclusive file makes the corresponding private total unknown. A private
 byte count does not predict the space reclaimed by deleting one hard link.
 
-For ignored files, a Cargo lock file alongside `.fingerprint` and `deps`
-identifies a possible Cargo profile. Estimate `cargo_cache` from `incremental`,
-`.fingerprint` and `deps`, and `cargo_artifacts` from top-level executables and
-libraries. A final artifact takes precedence over its hard link in `deps`.
+For ignored files, look for a Cargo lock alongside compiler outputs and
+fingerprints. Recognize both `deps` and `.fingerprint` and Cargo 1.100's
+`build/<package>/<unit>/out` and `fingerprint` pairs. Exclude build-script
+execution units (`run`). Count these compiler directories and `incremental`
+under `cargo_cache`, and top-level executables and libraries under
+`cargo_artifacts`. A final artifact takes precedence over its hard links.
 Other ignored data stays in `ignored`. A nonblocking exclusive lock probe reports
 `locked`, `no_lock_observed` or `unknown` for Cargo activity. An unlocked file
 does not establish that a build has stopped or that its output is disposable.

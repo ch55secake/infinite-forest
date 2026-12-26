@@ -130,8 +130,8 @@ inforest acquire feature/next --session agent-b --warm
 ```
 
 For clean full checkouts at the same commit with a tracked `Cargo.lock`,
-ignored `target/` and matching `rustc -vV`, `--warm` clones `target/debug`'s
-`deps`, `.fingerprint` and `incremental` directories. This can include
+ignored `target/` and matching `rustc -vV`, `--warm` clones compiler outputs,
+fingerprints and incremental data under `target/debug`. This can include
 executable code. Cargo checks freshness on the next build. The command
 reports a cold checkout if the cache is busy, unavailable or incompatible.
 Builds on a remote builder can supply a cache on that machine only.
