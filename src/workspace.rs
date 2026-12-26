@@ -1,0 +1,275 @@
+use std::{
+    env, fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use clap::Args;
+use rmcp::schemars;
+use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
+use uuid::Uuid;
+
+use crate::git::{Repository, Worktree};
+
+#[derive(Args, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Acquire {
+    /// Local branch name. A missing branch will be created.
+    branch: String,
+    /// Unique caller session ID. Reuse it when retrying the same request.
+    #[arg(long, env = "FOREST_SESSION")]
+    session: String,
+    /// Starting revision for a new branch (default: HEAD).
+    #[arg(long)]
+    base: Option<String>,
+}
+
+#[derive(Args, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    /// Assignment ID returned by acquire.
+    assignment: String,
+}
+
+#[derive(Serialize)]
+pub struct Inventory {
+    pub worktrees: Vec<Entry>,
+}
+
+#[derive(Serialize)]
+pub struct Entry {
+    #[serde(flatten)]
+    pub tree: Worktree,
+    pub managed: bool,
+    pub session: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Acquired {
+    pub path: PathBuf,
+    branch: String,
+    head: String,
+    pub assignment: String,
+    created: bool,
+}
+
+#[derive(Serialize)]
+pub struct Released {
+    pub path: PathBuf,
+    branch: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Assignment {
+    id: String,
+    session: String,
+    base: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Record {
+    branch: String,
+    device: u64,
+    inode: u64,
+    writer: Option<Assignment>,
+}
+
+const RECORD_FILE: &str = "infinite-forest-v1.json";
+
+impl Record {
+    fn save(&self, admin: &Path) -> Result<()> {
+        let mut temp = NamedTempFile::new_in(admin)?;
+        serde_json::to_writer(&mut temp, self)?;
+        temp.as_file().sync_all()?;
+        temp.persist(admin.join(RECORD_FILE))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct Workspaces {
+    repo: Repository,
+    root: Option<PathBuf>,
+}
+
+impl Workspaces {
+    pub fn open(directory: &Path, root: Option<PathBuf>) -> Result<Self> {
+        Ok(Self {
+            repo: Repository::open(directory)?,
+            root,
+        })
+    }
+
+    fn record(&self, tree: &Worktree) -> Result<Option<(PathBuf, Record)>> {
+        if tree.primary || tree.prunable || tree.missing {
+            return Ok(None);
+        }
+        let Ok(admin) = self.repo.admin(&tree.path) else {
+            // An unverified registration is never available to claim.
+            return Ok(None);
+        };
+        let path = admin.join(RECORD_FILE);
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let record: Record = serde_json::from_slice(&fs::read(&path)?)
+            .with_context(|| format!("invalid workspace record: {}", path.display()))?;
+        let metadata = tree.path.symlink_metadata()?;
+        if !metadata.is_dir()
+            || metadata.dev() != record.device
+            || metadata.ino() != record.inode
+            || tree.branch.as_ref() != Some(&record.branch)
+        {
+            return Ok(None);
+        }
+        Ok(Some((admin, record)))
+    }
+
+    pub fn inspect(&self) -> Result<Inventory> {
+        let mut worktrees = Vec::new();
+        for tree in self.repo.worktrees()? {
+            let record = self.record(&tree)?;
+            worktrees.push(Entry {
+                tree,
+                managed: record.is_some(),
+                session: record.and_then(|(_, r)| r.writer.map(|w| w.session)),
+            });
+        }
+        Ok(Inventory { worktrees })
+    }
+
+    fn destination(&self, branch: &str, trees: &[Worktree]) -> Result<PathBuf> {
+        let root = match &self.root {
+            Some(root) => std::path::absolute(root)?,
+            None => PathBuf::from(env::var_os("HOME").context("set HOME or pass --root")?)
+                .join(".forest/worktrees"),
+        };
+        let outside = |root: &Path| {
+            ensure!(
+                !trees.iter().any(|tree| root.starts_with(&tree.path)),
+                "choose a --root outside the repository's existing checkouts"
+            );
+            Ok(())
+        };
+        outside(&root)?;
+        fs::create_dir_all(&root)?;
+        let root = root.canonicalize()?;
+        outside(&root)?;
+        let slug: String = branch
+            .chars()
+            .take(60)
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '-' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        Ok(root.join(format!(
+            "{slug}-{}",
+            &Uuid::new_v4().simple().to_string()[..12]
+        )))
+    }
+
+    pub fn acquire(&self, request: Acquire) -> Result<Acquired> {
+        let Acquire {
+            branch,
+            session,
+            base,
+        } = request;
+        ensure!(
+            !session.trim().is_empty() && !session.contains(char::is_control),
+            "supply a non-empty session ID without control characters"
+        );
+        let _lock = self.repo.lock()?;
+        let trees = self.repo.worktrees()?;
+        let mut matches = trees.iter().filter(|t| t.branch.as_ref() == Some(&branch));
+        let existing = matches.next();
+        ensure!(
+            matches.next().is_none(),
+            "multiple worktrees have branch {branch}"
+        );
+        let created = existing.is_none();
+        let new_tree;
+        let (tree, admin, mut record) = if let Some(tree) = existing {
+            ensure!(
+                !tree.locked && !tree.missing && !tree.prunable,
+                "locked or missing worktree: {}",
+                tree.path.display()
+            );
+            let (admin, record) = self.record(tree)?.with_context(|| {
+                format!(
+                    "branch {branch} is already checked out at {} outside Infinite Forest's control",
+                    tree.path.display()
+                )
+            })?;
+            (tree, admin, record)
+        } else {
+            let path = self.destination(&branch, &trees)?;
+            new_tree = self.repo.add(&branch, base.as_deref(), &path)?;
+            let admin = self.repo.admin(&path)?;
+            let metadata = path.symlink_metadata()?;
+            let record = Record {
+                branch: branch.clone(),
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                writer: None,
+            };
+            (&new_tree, admin, record)
+        };
+        let head = tree.head.clone().context("checkout has no HEAD")?;
+        let assignment = if let Some(writer) = record.writer.as_ref() {
+            ensure!(
+                writer.session == session,
+                "{branch} is busy in another session"
+            );
+            ensure!(writer.base == base, "retry with the original base");
+            writer.id.clone()
+        } else {
+            ensure!(
+                created || base.is_none(),
+                "branch {branch} already exists; omit --base"
+            );
+            let id = Uuid::new_v4().to_string();
+            record.writer = Some(Assignment {
+                id: id.clone(),
+                session,
+                base,
+            });
+            record.save(&admin)?;
+            id
+        };
+        Ok(Acquired {
+            path: tree.path.clone(),
+            branch,
+            head,
+            assignment,
+            created,
+        })
+    }
+
+    pub fn release(&self, request: Release) -> Result<Released> {
+        let _lock = self.repo.lock()?;
+        for tree in self.repo.worktrees()? {
+            let Some((admin, mut record)) = self.record(&tree)? else {
+                continue;
+            };
+            if record
+                .writer
+                .as_ref()
+                .is_some_and(|w| w.id == request.assignment)
+            {
+                record.writer = None;
+                record.save(&admin)?;
+                return Ok(Released {
+                    path: tree.path,
+                    branch: record.branch,
+                });
+            }
+        }
+        bail!("assignment is unknown, already released, or its checkout changed")
+    }
+}
