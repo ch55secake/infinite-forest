@@ -153,7 +153,10 @@ fn warm_build_is_independent_and_skips_busy_or_incompatible_sources() {
         "{busy}"
     );
     drop(lock);
+    let pool = repo.run(&["prewarm", "--count", "1"]);
     let claim = acquire("warm");
+    assert_eq!(claim["path"], pool["ready"][0]);
+    assert_eq!(claim["prewarmed"], true);
     let path = Path::new(claim["path"].as_str().unwrap());
     let debug = path.join("target/debug");
     assert!(!debug.join("notes").exists());

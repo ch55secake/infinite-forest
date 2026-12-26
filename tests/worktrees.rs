@@ -10,6 +10,8 @@ use tempfile::TempDir;
 
 #[path = "worktrees/features.rs"]
 mod features;
+#[path = "worktrees/pool.rs"]
+mod pool;
 
 fn command(program: &str) -> Command {
     let mut cmd = Command::new(program);
@@ -554,6 +556,7 @@ fn unavailable_checkouts_have_no_usage_estimate() {
 fn concurrent_clients_from_different_checkouts_have_one_winner() {
     let repo = Repo::new();
     git(&repo.main, &["worktree", "add", "--detach", "../observer"]);
+    let pool = repo.run(&["prewarm", "--count", "1"]);
     let spawn = |dir: &Path, args: &[&str]| {
         repo.cli(dir)
             .arg("--json")
@@ -568,6 +571,9 @@ fn concurrent_clients_from_different_checkouts_have_one_winner() {
     let a = a.wait_with_output().unwrap();
     let b = b.wait_with_output().unwrap();
     assert_ne!(a.status.success(), b.status.success());
+    let winner = if a.status.success() { &a } else { &b };
+    let claim: Value = serde_json::from_slice(&winner.stdout).unwrap();
+    assert_eq!(claim["path"], pool["ready"][0]);
     let loser = if a.status.success() { b } else { a };
     assert!(String::from_utf8(loser.stderr).unwrap().contains("busy"));
     assert_eq!(
@@ -700,6 +706,7 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
     let tools = rpc(Some(2), "tools/list", json!({}));
     for name in [
         "inspect",
+        "prewarm",
         "acquire",
         "expand",
         "release",
@@ -791,6 +798,14 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
     assert_eq!(
         call(12, "optimize", json!({"preview":true}))["structuredContent"]["candidates"],
         json!([])
+    );
+    let pool = call(15, "prewarm", json!({"count":1}));
+    assert_eq!(pool["structuredContent"]["created"], 1);
+    let claimed = call(16, "acquire", json!({"branch":"pooled","session":"b"}));
+    assert_eq!(claimed["structuredContent"]["prewarmed"], true);
+    assert_eq!(
+        claimed["structuredContent"]["path"],
+        pool["structuredContent"]["ready"][0]
     );
     drop(input);
     assert!(server.wait().unwrap().success());

@@ -20,7 +20,9 @@ use crate::{
     review::{self, Review, Reviewed},
 };
 
+mod pool;
 mod transfer;
+pub use pool::Prewarm;
 pub use transfer::Move;
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
@@ -79,6 +81,8 @@ pub struct Entry {
     #[serde(flatten)]
     pub tree: Worktree,
     pub managed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pooled: bool,
     pub session: Option<String>,
     pub checkout: Option<Checkout>,
 }
@@ -90,6 +94,8 @@ pub struct Acquired {
     head: String,
     pub assignment: String,
     created: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub prewarmed: bool,
     pub checkout: Checkout,
     pub cloned: git::Cloned,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -179,13 +185,18 @@ impl Workspaces {
 
     fn inventory(&self) -> Result<Inventory> {
         let entries = parallel::map(self.repo.worktrees()?, |tree| {
-            let (record, checkout) = match self.repo.verify(&tree) {
-                Ok(admin) => (Record::load(&tree, &admin)?, git::checkout(&tree.path).ok()),
-                Err(_) => (None, None),
+            let (record, pooled, checkout) = match self.repo.verify(&tree) {
+                Ok(admin) => (
+                    Record::load(&tree, &admin)?,
+                    pool::registered(&tree, &admin),
+                    git::checkout(&tree.path).ok(),
+                ),
+                Err(_) => (None, false, None),
             };
             Ok(Entry {
                 tree,
-                managed: record.is_some(),
+                managed: record.is_some() || pooled,
+                pooled,
                 session: record.and_then(|r| r.writer.map(|w| w.session)),
                 checkout,
             })
@@ -239,7 +250,7 @@ impl Workspaces {
         review::review(&self.repo, request)
     }
 
-    fn destination(&self, branch: &str, trees: &[Worktree]) -> Result<PathBuf> {
+    fn root(&self, trees: &[Worktree]) -> Result<PathBuf> {
         let root = match &self.root {
             Some(root) => std::path::absolute(root)?,
             None => PathBuf::from(env::var_os("HOME").context("set HOME or pass --root")?)
@@ -256,6 +267,10 @@ impl Workspaces {
         fs::create_dir_all(&root)?;
         let root = root.canonicalize()?;
         outside(&root)?;
+        Ok(root)
+    }
+
+    fn destination(root: &Path, branch: &str) -> PathBuf {
         let slug: String = branch
             .chars()
             .take(60)
@@ -267,10 +282,10 @@ impl Workspaces {
                 }
             })
             .collect();
-        Ok(root.join(format!(
+        root.join(format!(
             "{slug}-{}",
             &Uuid::new_v4().simple().to_string()[..12]
-        )))
+        ))
     }
 
     pub fn acquire(&self, request: Acquire) -> Result<Acquired> {
@@ -304,6 +319,7 @@ impl Workspaces {
             "multiple worktrees have branch {branch}"
         );
         let created = existing.is_none();
+        let mut prewarmed = false;
         let new_tree;
         let mut cloned = git::Cloned::default();
         let (tree, admin, mut record) = if let Some(tree) = existing {
@@ -321,16 +337,23 @@ impl Workspaces {
             })?;
             (tree, admin, record)
         } else {
-            let path = self.destination(&branch, &trees)?;
-            (new_tree, cloned) = self.repo.add(
-                &branch,
-                base.as_deref(),
-                &path,
-                sparse.as_deref(),
-                !no_copy_on_write,
-            )?;
-            let admin = self.repo.admin(&path)?;
-            let metadata = path.symlink_metadata()?;
+            let target = self.repo.target(Some(&branch), base.as_deref())?;
+            let root = self.root(&trees)?;
+            if incoming.is_none()
+                && sparse.is_none()
+                && !no_copy_on_write
+                && let Some(tree) = self.take_prewarmed(&trees, &root, &target)?
+            {
+                new_tree = tree;
+                prewarmed = true;
+            } else {
+                let path = Self::destination(&root, &branch);
+                (new_tree, cloned) =
+                    self.repo
+                        .add(&target, &path, sparse.as_deref(), !no_copy_on_write)?;
+            }
+            let admin = self.repo.admin(&new_tree.path)?;
+            let metadata = new_tree.path.symlink_metadata()?;
             let record = Record {
                 branch: branch.clone(),
                 device: metadata.dev(),
@@ -393,7 +416,8 @@ impl Workspaces {
             branch,
             head,
             assignment,
-            created,
+            created: created && !prewarmed,
+            prewarmed,
             checkout,
             cloned,
             warm,
