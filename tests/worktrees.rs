@@ -8,6 +8,9 @@ use std::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+#[path = "worktrees/features.rs"]
+mod features;
+
 fn command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -658,7 +661,9 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
     assert!(init["capabilities"]["tools"].is_object());
     rpc(None, "notifications/initialized", json!({}));
     let tools = rpc(Some(2), "tools/list", json!({}));
-    for name in ["inspect", "acquire", "expand", "release", "storage"] {
+    for name in [
+        "inspect", "acquire", "expand", "release", "storage", "review",
+    ] {
         assert!(
             tools["tools"]
                 .as_array()
@@ -721,6 +726,10 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
     assert_eq!(
         storage["structuredContent"],
         repo.run(&["storage", "feature/test"])
+    );
+    assert_eq!(
+        call(10, "review", json!({"file":"tracked"}))["structuredContent"]["content"],
+        "original"
     );
     drop(input);
     assert!(server.wait().unwrap().success());

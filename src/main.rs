@@ -1,5 +1,6 @@
 mod git;
 mod mcp;
+mod review;
 mod storage;
 mod workspace;
 
@@ -40,6 +41,8 @@ enum Command {
     List,
     /// Measure working files and build output without changing any checkout.
     Storage(Storage),
+    /// Read a committed file, tree or diff without creating a worktree.
+    Review(review::Review),
     /// Reserve a branch in an isolated worktree and print its location.
     Acquire(Acquire),
     /// Add directories to an assigned sparse worktree, or expand it with --all.
@@ -110,6 +113,14 @@ fn print_storage(report: Report) {
 fn run(cli: Cli) -> Result<()> {
     let workspaces = Workspaces::open(&cli.directory, cli.root)?;
     match cli.command {
+        Command::Review(request) => {
+            let review = workspaces.review(request)?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&review)?);
+            } else {
+                print!("{}", review.content);
+            }
+        }
         Command::List => {
             let entries = workspaces.inspect()?;
             if cli.json {

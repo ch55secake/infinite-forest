@@ -12,6 +12,7 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 use crate::git::{self, Checkout, Repository, Worktree};
+use crate::review::{self, Review, Reviewed};
 use crate::storage::{self, Report, Storage};
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
@@ -171,6 +172,10 @@ impl Workspaces {
 
     pub fn storage(&self, request: Storage) -> Result<Report> {
         storage::report(&self.repo, request)
+    }
+
+    pub fn review(&self, request: Review) -> Result<Reviewed> {
+        review::review(&self.repo, request)
     }
 
     fn destination(&self, branch: &str, trees: &[Worktree]) -> Result<PathBuf> {

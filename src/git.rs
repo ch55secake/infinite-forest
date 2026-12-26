@@ -52,7 +52,7 @@ pub struct Repository {
     common: PathBuf,
 }
 
-fn git(directory: &Path) -> Command {
+pub(crate) fn git(directory: &Path) -> Command {
     let mut cmd = Command::new("git");
     // A hook or an agent may have inherited a different worktree's environment.
     for key in [
@@ -71,7 +71,7 @@ fn git(directory: &Path) -> Command {
     cmd
 }
 
-fn bytes(command: &mut Command) -> Result<Vec<u8>> {
+pub(crate) fn bytes(command: &mut Command) -> Result<Vec<u8>> {
     let result = command.output().context("could not start git")?;
     ensure!(
         result.status.success(),
@@ -81,7 +81,7 @@ fn bytes(command: &mut Command) -> Result<Vec<u8>> {
     Ok(result.stdout)
 }
 
-fn output(command: &mut Command) -> Result<String> {
+pub(crate) fn output(command: &mut Command) -> Result<String> {
     let mut text = String::from_utf8(bytes(command)?).context("Git returned non-UTF-8 data")?;
     if text.ends_with('\n') {
         text.pop();
@@ -220,6 +220,10 @@ pub fn expand(path: &Path, directories: &[String], all: bool) -> Result<Checkout
 }
 
 impl Repository {
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub fn open(directory: &Path) -> Result<Self> {
         let directory = directory
             .canonicalize()

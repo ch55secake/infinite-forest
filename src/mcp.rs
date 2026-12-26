@@ -6,6 +6,7 @@ use rmcp::{
 use serde::Serialize;
 use serde_json::json;
 
+use crate::review::Review;
 use crate::storage::Storage;
 use crate::workspace::{Acquire, Expand, Release, Workspaces};
 
@@ -46,6 +47,12 @@ impl Server {
     async fn inspect(&self) -> CallToolResult {
         let repo = self.0.clone();
         respond(move || repo.inspect()).await
+    }
+
+    #[tool(description = "Read a committed file, list a tree or show a diff without a checkout.")]
+    async fn review(&self, Parameters(request): Parameters<Review>) -> CallToolResult {
+        let repo = self.0.clone();
+        respond(move || repo.review(request)).await
     }
 
     #[tool(
