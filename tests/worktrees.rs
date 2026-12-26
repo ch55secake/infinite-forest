@@ -45,9 +45,19 @@ impl Repo {
         git(&dir, &["init", "-b", "main", "main repo"]);
         fs::write(main.join(".gitignore"), "ignored\n").unwrap();
         fs::write(main.join("tracked"), "original").unwrap();
-        git(&main, &["add", "."]);
+        let repo = Self {
+            _temp: temp,
+            main,
+            root: dir.join("agent checkouts"),
+        };
+        repo.commit();
+        repo
+    }
+
+    fn commit(&self) {
+        git(&self.main, &["add", "."]);
         git(
-            &main,
+            &self.main,
             &[
                 "-c",
                 "user.name=Test",
@@ -55,14 +65,21 @@ impl Repo {
                 "user.email=test@example.org",
                 "commit",
                 "-m",
-                "initial",
+                "fixture",
             ],
         );
-        Self {
-            _temp: temp,
-            main,
-            root: dir.join("agent checkouts"),
+    }
+
+    fn with_directories() -> Self {
+        let repo = Self::new();
+        for dir in ["apps/my service", "apps/other", "docs"] {
+            fs::create_dir_all(repo.main.join(dir)).unwrap();
+            fs::write(repo.main.join(dir).join("file"), "original").unwrap();
         }
+        fs::write(repo.main.join("apps/manifest"), "manifest").unwrap();
+        fs::write(repo.main.join("apps/other/large"), vec![7; 1024 * 1024]).unwrap();
+        repo.commit();
+        repo
     }
 
     fn cli(&self, dir: &Path) -> Command {
@@ -105,6 +122,7 @@ fn git_sees_the_same_checkout_before_and_after_release() {
     assert!(path.is_absolute() && path.starts_with(&repo.root));
     assert_eq!(claim["created"], true);
     assert_eq!(claim["branch"], "feature/test");
+    assert_eq!(claim["checkout"]["mode"], "full");
     let head = git(&repo.main, &["rev-parse", "HEAD"]);
     assert_eq!(claim["head"], head.trim());
     let registration = format!(
@@ -139,6 +157,214 @@ fn git_sees_the_same_checkout_before_and_after_release() {
     assert_ne!(next["assignment"], claim["assignment"]);
     repo.reject(&release);
     assert_eq!(repo.run(COMPETE)["assignment"], next["assignment"]);
+}
+
+#[test]
+fn sparse_checkout_never_materializes_unrequested_files() {
+    let repo = Repo::with_directories();
+    fs::write(
+        repo.main.join(".gitattributes"),
+        "apps/other/large filter=fail\n",
+    )
+    .unwrap();
+    repo.commit();
+    git(&repo.main, &["config", "filter.fail.smudge", "false"]);
+    git(&repo.main, &["config", "filter.fail.required", "true"]);
+    let args = [
+        "acquire",
+        "small",
+        "--session",
+        "a",
+        "--sparse",
+        "apps/my service/",
+        "--sparse",
+        "docs",
+    ];
+    let claim = repo.run(&args);
+    let path = Path::new(claim["path"].as_str().unwrap());
+    assert!(path.join("apps/my service/file").is_file());
+    assert!(path.join("apps/manifest").is_file());
+    assert!(path.join("docs/file").is_file());
+    assert!(!path.join("apps/other").exists());
+    assert!(git(path, &["status", "--porcelain"]).is_empty());
+    assert!(git(path, &["ls-files", "-t", "--sparse"]).contains("S apps/other/"));
+    assert!(
+        git(&repo.main, &["worktree", "list", "--porcelain", "-z"]).contains(&format!(
+            "worktree {}\0HEAD {}\0branch refs/heads/small\0",
+            path.display(),
+            claim["head"].as_str().unwrap()
+        ))
+    );
+    assert!(repo.main.join("apps/other/large").is_file());
+    assert_eq!(
+        claim["checkout"],
+        json!({"mode":"sparse","directories":["apps/my service","docs"]})
+    );
+    assert_eq!(repo.run(&args)["assignment"], claim["assignment"]);
+    assert_eq!(
+        repo.run(&["list"])["worktrees"][1]["checkout"],
+        claim["checkout"]
+    );
+    repo.run(&["release", claim["assignment"].as_str().unwrap()]);
+    let next = repo.run(&["acquire", "small", "--session", "b"]);
+    assert_eq!(next["checkout"], claim["checkout"]);
+    assert_eq!(next["path"], claim["path"]);
+}
+
+#[test]
+fn root_only_can_grow_in_place_without_discarding_work() {
+    let repo = Repo::with_directories();
+    let claim = repo.run(&["acquire", "small", "--session", "a", "--sparse"]);
+    let path = Path::new(claim["path"].as_str().unwrap());
+    let id = claim["assignment"].as_str().unwrap();
+    assert_eq!(claim["checkout"], json!({"mode":"sparse","directories":[]}));
+    assert!(path.join("tracked").is_file());
+    assert!(!path.join("apps").exists());
+    assert!(!path.join("docs").exists());
+    for file in ["tracked", "ignored", "untracked"] {
+        fs::write(path.join(file), "keep").unwrap();
+    }
+    repo.reject(&["expand", id]);
+    repo.reject(&["expand", id, "tracked"]);
+    repo.reject(&["expand", id, "../docs"]);
+    repo.reject(&["acquire", "small", "--session", "a", "--sparse", "docs"]);
+    git(&repo.main, &["worktree", "lock", path.to_str().unwrap()]);
+    repo.reject(&["expand", id, "docs"]);
+    git(&repo.main, &["worktree", "unlock", path.to_str().unwrap()]);
+    let expanded = repo.run(&["expand", id, "docs"]);
+    assert_eq!(expanded["checkout"]["directories"], json!(["docs"]));
+    assert_eq!(repo.run(&["expand", id, "docs"]), expanded);
+    assert!(path.join("docs/file").is_file());
+    assert!(!path.join("apps").exists());
+    git(path, &["sparse-checkout", "add", "apps/my service"]);
+    let live = &repo.run(&["list"])["worktrees"][1]["checkout"];
+    assert_eq!(live["directories"], json!(["apps/my service", "docs"]));
+    assert_eq!(
+        repo.run(&["expand", id, "--all"])["checkout"]["mode"],
+        "full"
+    );
+    assert!(path.join("apps/other/large").is_file());
+    for file in ["tracked", "ignored", "untracked"] {
+        assert_eq!(fs::read_to_string(path.join(file)).unwrap(), "keep");
+    }
+}
+
+#[test]
+fn invalid_sparse_paths_leave_no_branch_or_registration() {
+    let repo = Repo::new();
+    for dir in ["", ".", "..", "missing", "tracked", "/tmp", "*", ".git"] {
+        repo.reject(&["acquire", "bad", "--session", "a", "--sparse", dir]);
+    }
+    assert!(git(&repo.main, &["branch", "--list", "bad"]).is_empty());
+    assert_eq!(
+        repo.run(&["list"])["worktrees"].as_array().unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn expanding_rejects_stale_assignments_and_protects_ignored_files_outside_the_cone() {
+    let repo = Repo::with_directories();
+    let claim = repo.run(&["acquire", "small", "--session", "a", "--sparse"]);
+    let path = Path::new(claim["path"].as_str().unwrap());
+    let old = claim["assignment"].as_str().unwrap();
+    repo.run(&["release", old]);
+    let next = repo.run(&["acquire", "small", "--session", "b"]);
+    repo.reject(&["expand", old, "docs"]);
+    assert!(!path.join("docs").exists());
+    fs::create_dir(path.join("docs")).unwrap();
+    fs::write(path.join("docs/ignored"), "precious").unwrap();
+    let id = next["assignment"].as_str().unwrap();
+    repo.reject(&["expand", id, "apps/my service"]);
+    assert_eq!(
+        fs::read_to_string(path.join("docs/ignored")).unwrap(),
+        "precious"
+    );
+    assert!(!path.join("apps").exists());
+    git(path, &["switch", "-c", "different"]);
+    repo.reject(&["expand", id, "--all"]);
+}
+
+#[test]
+fn storage_measures_materialized_files_and_deduplicates_links_across_checkouts() {
+    let repo = Repo::with_directories();
+    let claim = repo.run(&["acquire", "small", "--session", "a", "--sparse"]);
+    let path = Path::new(claim["path"].as_str().unwrap());
+    let small = repo.run(&["storage", "small"]);
+    let full = repo.run(&["storage", "main"]);
+    assert_eq!(small["total"]["files"], 2);
+    assert!(
+        full["total"]["logical_bytes"].as_u64().unwrap()
+            > small["total"]["logical_bytes"].as_u64().unwrap() + 1024 * 1024
+    );
+    let initial = repo.run(&["storage"]);
+    fs::write(path.join("untracked"), b"local").unwrap();
+    fs::hard_link(path.join("untracked"), path.join("alias")).unwrap();
+    fs::hard_link(path.join("untracked"), repo.main.join("alias")).unwrap();
+    fs::write(path.join("ignored"), b"notes").unwrap();
+    std::os::unix::fs::symlink(&repo.main, path.join("link")).unwrap();
+    let before = git(path, &["status", "--porcelain", "--ignored"]);
+    let report = repo.run(&["storage"]);
+    let usage = &report["worktrees"][1]["usage"];
+    assert_eq!(usage["untracked"]["files"], 2);
+    assert_eq!(usage["ignored"]["logical_bytes"], 5);
+    assert_eq!(usage["cargo_activity"], "unknown");
+    assert_eq!(
+        report["total"]["files"],
+        initial["total"]["files"].as_u64().unwrap() + 3
+    );
+    assert_eq!(git(path, &["status", "--porcelain", "--ignored"]), before);
+    repo.reject(&["storage", "absent"]);
+}
+
+#[test]
+fn storage_recognizes_cargo_outputs_and_a_live_lock_without_trusting_target_names() {
+    use std::os::unix::fs::MetadataExt;
+
+    let repo = Repo::new();
+    fs::write(repo.main.join(".gitignore"), "target/\n").unwrap();
+    let profile = repo.main.join("target/debug");
+    for dir in ["deps", ".fingerprint", "incremental"] {
+        fs::create_dir_all(profile.join(dir)).unwrap();
+    }
+    fs::write(profile.join("incremental/cache"), b"123").unwrap();
+    fs::write(profile.join("libsample.rlib"), b"library").unwrap();
+    fs::hard_link(profile.join("libsample.rlib"), profile.join("deps/library")).unwrap();
+    fs::write(profile.join("notes"), b"manual").unwrap();
+    let scan = || repo.run(&["storage", "main"])["worktrees"][0]["usage"].clone();
+    let unclassified = scan();
+    assert_eq!(unclassified["cargo_cache"]["files"], 0);
+    assert_eq!(unclassified["cargo_artifacts"]["files"], 0);
+    assert_eq!(unclassified["ignored"]["logical_bytes"], 16);
+    let lock = fs::File::create(profile.join(".cargo-lock")).unwrap();
+    lock.lock().unwrap();
+    let busy = scan();
+    assert_eq!(busy["cargo_activity"], "locked");
+    assert_eq!(busy["cargo_cache"]["logical_bytes"], 3);
+    assert_eq!(busy["cargo_artifacts"]["logical_bytes"], 7);
+    assert_eq!(busy["ignored"]["logical_bytes"], 6);
+    assert_eq!(
+        busy["cargo_artifacts"]["allocated_bytes"],
+        fs::metadata(profile.join("libsample.rlib"))
+            .unwrap()
+            .blocks()
+            * 512
+    );
+    drop(lock);
+    assert_eq!(scan()["cargo_activity"], "no_lock_observed");
+}
+
+#[test]
+fn unavailable_checkouts_have_no_usage_estimate() {
+    let repo = Repo::new();
+    let claim = repo.run(ACQUIRE);
+    let path = Path::new(claim["path"].as_str().unwrap());
+    fs::rename(path, repo.root.join("moved")).unwrap();
+    let report = repo.run(&["storage"]);
+    assert!(report["worktrees"][0]["usage"].is_object());
+    assert!(report["worktrees"][1]["usage"].is_null());
+    assert!(report["worktrees"][1]["error"].is_string());
+    assert!(!path.exists());
 }
 
 #[test]
@@ -257,7 +483,7 @@ fn base_is_only_used_for_new_branches_and_matching_retries() {
 
 #[test]
 fn mcp_and_cli_share_assignments_across_disconnects() {
-    let repo = Repo::new();
+    let repo = Repo::with_directories();
     let mut server = repo
         .cli(&repo.main)
         .arg("mcp")
@@ -289,7 +515,7 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
     assert!(init["capabilities"]["tools"].is_object());
     rpc(None, "notifications/initialized", json!({}));
     let tools = rpc(Some(2), "tools/list", json!({}));
-    for name in ["inspect", "acquire", "release"] {
+    for name in ["inspect", "acquire", "expand", "release", "storage"] {
         assert!(
             tools["tools"]
                 .as_array()
@@ -305,8 +531,12 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
             json!({"name":name,"arguments":arguments}),
         )
     };
-    let args = json!({"branch":"feature/test","session":"agent-a"});
+    let args = json!({"branch":"feature/test","session":"agent-a","sparse":[]});
     let claim = call(3, "acquire", args.clone());
+    assert_eq!(
+        claim["structuredContent"]["checkout"]["directories"],
+        json!([])
+    );
     assert_eq!(
         claim["structuredContent"]["assignment"],
         repo.run(ACQUIRE)["assignment"]
@@ -334,6 +564,20 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
     );
     assert_eq!(released["structuredContent"]["branch"], "feature/test");
     let next = call(7, "acquire", args);
+    let expanded = call(
+        8,
+        "expand",
+        json!({"assignment":next["structuredContent"]["assignment"],"directories":["docs"]}),
+    );
+    assert_eq!(
+        expanded["structuredContent"]["checkout"]["directories"],
+        json!(["docs"])
+    );
+    let storage = call(9, "storage", json!({"branch":"feature/test"}));
+    assert_eq!(
+        storage["structuredContent"],
+        repo.run(&["storage", "feature/test"])
+    );
     drop(input);
     assert!(server.wait().unwrap().success());
     assert_eq!(

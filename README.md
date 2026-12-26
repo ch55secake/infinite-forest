@@ -9,8 +9,11 @@ without a service, editor plugin or agent host.
 
 ## Install
 
-On macOS or Linux, use current stable Rust and a Git version that supports
-`git worktree list --porcelain -z`. From this source checkout:
+On macOS or Linux, install Git 2.37 or newer. Download the `darwin` or `linux`
+archive for your CPU (`arm64` or `amd64`) from [GitHub Releases](https://github.com/ch55secake/infinite-forest/releases).
+Verify it against `checksums.txt`, extract `inforest` and put it on your `PATH`.
+
+To build from this source checkout with stable Rust:
 
 ```sh
 cargo install --locked --path .
@@ -56,6 +59,55 @@ administrative directory. Other Git clients can still edit or switch branches.
 to acquire locked or missing checkouts. If the branch or checkout identity
 changes, inspect the live Git registration before retrying.
 
+## Start small
+
+Linked worktrees already share Git history. Use `--sparse` to save space on
+working files too. Git applies the selection **before** writing any tracked
+files and uses a sparse index. Choose a unique session for the task:
+
+```sh
+export FOREST_SESSION=docs-42
+path=$(inforest acquire docs/update --sparse docs)
+git -C "$path" status
+inforest list
+inforest storage docs/update
+```
+
+- `--sparse` alone starts with just root files. Discover directories with
+  `git -C "$path" ls-tree -d --name-only HEAD`.
+- Repeat the flag for more directories, e.g. `--sparse src --sparse "web app"`.
+  Paths are relative to the repository root. Git's cone mode also includes
+  files directly in each parent directory, including the root.
+- Omit the flag for Git's normal checkout behavior. Git can inherit the
+  calling worktree's sparse selection. `list` shows the live selection.
+
+Use the assignment ID printed on stderr to grow the checkout in place:
+
+```sh
+assignment=dc6de437-a372-45f6-bbdb-4bd3ba916def  # replace with your ID
+inforest expand "$assignment" src tests
+inforest expand "$assignment" --all
+inforest release "$assignment"
+```
+
+`expand` checks for local data in excluded tracked directories first, since
+Git can remove ignored files when reapplying sparse rules. Inspect any path
+it reports. Release and reuse preserve the selection. If an existing checkout
+excludes a requested directory, acquire it without `--sparse`, then expand it.
+
+## See what takes up space
+
+`inforest storage` scans all registered worktrees. Pass a branch name to scan
+just one. The report counts files and symlinks on disk, excluding Git metadata
+and nested repositories. It separates tracked and untracked files, estimated
+Cargo caches and artifacts, and other ignored files. It never removes files.
+
+`--json` reports `files`, `logical_bytes` and `allocated_bytes` per category.
+Hard links count once per checkout and once across the combined `total`.
+Allocated blocks may be shared by copy-on-write clones, so they don't tell
+you how much space deleting a file would free. Unavailable checkouts have
+`usage: null` and an `error`. See the [measurement details](docs/design.md#storage-report).
+
 ## JSON for scripts
 
 ```sh
@@ -68,13 +120,16 @@ inforest --json acquire feature/test --session agent-a
   "branch": "feature/test",
   "head": "f2c26ce937723a59328d88789e3a7cc18c27a2ad",
   "assignment": "dc6de437-a372-45f6-bbdb-4bd3ba916def",
-  "created": true
+  "created": true,
+  "checkout": {"mode": "full"}
 }
 ```
 
 `created` describes the checkout, not the branch. `inforest --json list` returns
 `worktrees` with `path`, `branch` (short local name or `null`), `head`,
-`primary`, `bare`, `locked`, `missing`, `prunable`, `managed` and `session`.
+`primary`, `bare`, `locked`, `missing`, `prunable`, `managed`, `session` and
+`checkout`. A sparse checkout reports e.g. `{"mode":"sparse","directories":["docs"]}`.
+Custom patterns report `{"mode":"patterns"}`; unavailable selections are `null`.
 `inforest --json release <assignment>` returns `path` and `branch`. Operation
 failures exit nonzero and write `{"error":"…"}` to stderr.
 
@@ -95,10 +150,14 @@ clients using `mcpServers`:
 ```
 
 1. Call `inspect` with `{}` to see the same inventory as `list`.
-2. Call `acquire` with `{"branch":"feature/test","session":"agent-a"}` and
-   optionally `base`. Save `structuredContent.assignment` and use
+2. Call `acquire` with `{"branch":"feature/test","session":"agent-a","sparse":["src"]}`.
+   Use `"sparse":[]` for root files only or omit `sparse` for Git's default.
+   Optionally supply `base`. Save `structuredContent.assignment` and use
    `structuredContent.path` as the agent's working directory.
-3. Call `release` with `{"assignment":"<saved ID>"}` when finished.
+3. Call `expand` with `{"assignment":"<saved ID>","directories":["tests"]}`
+   to add directories, or replace `directories` with `"all":true` for everything.
+4. Call `storage` with `{"branch":"feature/test"}` to measure the checkout.
+5. Call `release` with `{"assignment":"<saved ID>"}` when finished.
 
 Tool failures set `isError` and return `structuredContent.error`. Disconnecting
 does not release an assignment. Retry `acquire` with the original arguments

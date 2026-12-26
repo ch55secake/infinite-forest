@@ -1,5 +1,7 @@
 use std::{
+    collections::HashSet,
     fs::{self, File},
+    io::ErrorKind,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -17,6 +19,28 @@ pub struct Worktree {
     pub locked: bool,
     pub missing: bool,
     pub prunable: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum Checkout {
+    Full,
+    Sparse { directories: Vec<String> },
+    Patterns,
+}
+
+impl Checkout {
+    pub fn covers(&self, requested: &[String]) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Sparse { directories } => requested.iter().all(|path| {
+                directories
+                    .iter()
+                    .any(|dir| Path::new(path).starts_with(dir))
+            }),
+            Self::Patterns => false,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -44,24 +68,152 @@ fn git(directory: &Path) -> Command {
     cmd
 }
 
-fn output(command: &mut Command) -> Result<String> {
+fn bytes(command: &mut Command) -> Result<Vec<u8>> {
     let result = command.output().context("could not start git")?;
     ensure!(
         result.status.success(),
         "git: {}",
         String::from_utf8_lossy(&result.stderr).trim()
     );
-    let mut text = String::from_utf8(result.stdout).context("Git returned non-UTF-8 data")?;
+    Ok(result.stdout)
+}
+
+fn output(command: &mut Command) -> Result<String> {
+    let mut text = String::from_utf8(bytes(command)?).context("Git returned non-UTF-8 data")?;
     if text.ends_with('\n') {
         text.pop();
     }
     Ok(text)
 }
 
+pub fn files(path: &Path, flags: &[&str]) -> Result<HashSet<PathBuf>> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let data = bytes(git(path).args(["ls-files", "-z"]).args(flags))?;
+    Ok(data
+        .split(|&b| b == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| PathBuf::from(OsStr::from_bytes(name)))
+        .collect())
+}
+
 fn common_directory(directory: &Path) -> Result<PathBuf> {
     let path =
         output(git(directory).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]))?;
     Ok(fs::canonicalize(path)?)
+}
+
+pub fn checkout(path: &Path) -> Result<Checkout> {
+    let config = git(path)
+        .args([
+            "config",
+            "--bool",
+            "--get-regexp",
+            r"^core\.sparsecheckout(cone)?$",
+        ])
+        .output()?;
+    if config.status.code() == Some(1) {
+        return Ok(Checkout::Full);
+    }
+    ensure!(
+        config.status.success(),
+        "cannot read sparse checkout settings"
+    );
+    let text = String::from_utf8(config.stdout)?;
+    let enabled = |key: &str| text.lines().rev().find_map(|l| l.strip_prefix(key)) == Some("true");
+    if !enabled("core.sparsecheckout ") {
+        return Ok(Checkout::Full);
+    }
+    if !enabled("core.sparsecheckoutcone ") {
+        return Ok(Checkout::Patterns);
+    }
+    let list = output(git(path).args(["-c", "core.quotePath=false", "sparse-checkout", "list"]))?;
+    if list.lines().any(|dir| dir.starts_with(['"', '/', '!'])) {
+        // Leave Git-quoted names and non-cone fallback patterns to Git.
+        return Ok(Checkout::Patterns);
+    }
+    Ok(Checkout::Sparse {
+        directories: list.lines().map(String::from).collect(),
+    })
+}
+
+pub fn check_directories(path: &Path, revision: &str, directories: &[String]) -> Result<()> {
+    for dir in directories {
+        let dir = dir.trim_end_matches('/');
+        ensure!(
+            !dir.contains(['\\', '"', '*', '?', '[', ']'])
+                && !dir.contains(char::is_control)
+                && !dir.starts_with('!')
+                && dir
+                    .split('/')
+                    .all(|s| !matches!(s, "" | "." | ".." | ".git")),
+            "expected a literal repository-relative directory: {dir:?}"
+        );
+        let object = format!("{revision}:{dir}");
+        let kind = output(git(path).args(["cat-file", "-t", &object]))
+            .with_context(|| format!("directory {dir:?} not found at {revision}"))?;
+        ensure!(kind == "tree", "{dir:?} is not a tracked directory");
+    }
+    Ok(())
+}
+
+// Even `sparse-checkout add` can delete ignored files in a different excluded
+// directory. Check the boundary of the current cone, including sparse-index
+// directory entries, before letting Git reapply its patterns.
+fn check_excluded(path: &Path, included: &[String]) -> Result<()> {
+    let files = files(path, &["--cached", "--sparse"])?;
+    let mut checked = HashSet::new();
+    for file in &files {
+        if included.iter().any(|dir| file.starts_with(dir)) {
+            continue;
+        }
+        let is_directory = file.as_os_str().as_encoded_bytes().ends_with(b"/");
+        let boundary = file
+            .ancestors()
+            .skip(usize::from(!is_directory))
+            .take_while(|dir| {
+                !dir.as_os_str().is_empty()
+                    && !included.iter().any(|d| Path::new(d).starts_with(dir))
+            })
+            .last();
+        if let Some(dir) = boundary
+            && checked.insert(dir)
+        {
+            match path.join(dir).symlink_metadata() {
+                Ok(_) => {
+                    bail!("local data in excluded directory {dir:?}; inspect it before expanding")
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn expand(path: &Path, directories: &[String], all: bool) -> Result<Checkout> {
+    let current = checkout(path)?;
+    if !all {
+        check_directories(path, "HEAD", directories)?;
+    }
+    let included = match &current {
+        Checkout::Full => return Ok(current),
+        Checkout::Patterns => bail!("custom sparse patterns; manage this checkout with Git"),
+        Checkout::Sparse { directories } => directories,
+    };
+    if !all && current.covers(directories) {
+        return Ok(current);
+    }
+    check_excluded(path, included)?;
+    if all {
+        output(git(path).args(["sparse-checkout", "disable"]))?;
+    } else {
+        output(
+            git(path)
+                .args(["sparse-checkout", "add", "--"])
+                .args(directories),
+        )?;
+    }
+    checkout(path)
 }
 
 impl Repository {
@@ -139,7 +291,28 @@ impl Repository {
         Ok(dir)
     }
 
-    pub fn add(&self, branch: &str, base: Option<&str>, destination: &Path) -> Result<Worktree> {
+    pub fn verify(&self, tree: &Worktree) -> Result<PathBuf> {
+        ensure!(
+            !tree.bare && !tree.missing && !tree.prunable && tree.path.symlink_metadata()?.is_dir(),
+            "checkout unavailable"
+        );
+        if !tree.primary {
+            return self.admin(&tree.path);
+        }
+        ensure!(
+            common_directory(&tree.path)? == self.common,
+            "repository changed"
+        );
+        Ok(self.common.clone())
+    }
+
+    pub fn add(
+        &self,
+        branch: &str,
+        base: Option<&str>,
+        destination: &Path,
+        sparse: Option<&[String]>,
+    ) -> Result<Worktree> {
         let name = output(git(&self.directory).args(["check-ref-format", "--branch", branch]))?;
         ensure!(name == branch, "expected a literal branch name");
         let reference = format!("refs/heads/{branch}");
@@ -148,6 +321,9 @@ impl Repository {
             .output()?;
         let mut add = git(&self.directory);
         add.args(["worktree", "add"]);
+        if sparse.is_some() {
+            add.arg("--no-checkout");
+        }
         let start = match exists.status.code() {
             Some(0) => {
                 ensure!(
@@ -171,6 +347,9 @@ impl Repository {
             "--end-of-options",
             &format!("{start}^{{commit}}"),
         ]))?;
+        if let Some(directories) = sparse {
+            check_directories(&self.directory, &oid, directories)?;
+        }
         if !exists.status.success() {
             add.arg(&oid);
         }
@@ -190,6 +369,23 @@ impl Repository {
             "unexpected checkout at {}; inspect it with Git",
             destination.display()
         );
+        if let Some(directories) = sparse {
+            self.admin(destination)?;
+            // Install the cone before the first checkout. A one-tree merge
+            // populates the empty index without forcing over local files.
+            output(
+                git(destination)
+                    .args(["sparse-checkout", "set", "--cone", "--sparse-index", "--"])
+                    .args(directories),
+            )
+            .and_then(|_| output(git(destination).args(["read-tree", "-mu", "HEAD"])))
+            .with_context(|| {
+                format!(
+                    "could not populate {}; inspect it with Git",
+                    destination.display()
+                )
+            })?;
+        }
         Ok(tree)
     }
 }
