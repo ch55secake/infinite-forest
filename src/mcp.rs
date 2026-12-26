@@ -6,7 +6,8 @@ use rmcp::{
 use serde::Serialize;
 use serde_json::json;
 
-use crate::workspace::{Acquire, Release, Workspaces};
+use crate::storage::Storage;
+use crate::workspace::{Acquire, Expand, Release, Workspaces};
 
 pub fn serve(workspaces: Workspaces) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
@@ -48,11 +49,27 @@ impl Server {
     }
 
     #[tool(
-        description = "Reserve a linked worktree for one session. Use the returned path as your working directory. Reuse the same session ID on retries."
+        description = "Measure files in Git worktrees without modifying them. Optionally filter by branch. Allocated bytes can include shared blocks and are not reclaimable-space estimates."
+    )]
+    async fn storage(&self, Parameters(request): Parameters<Storage>) -> CallToolResult {
+        let repo = self.0.clone();
+        respond(move || repo.storage(request)).await
+    }
+
+    #[tool(
+        description = "Reserve a linked worktree. For small checkouts set sparse to a list of directories, or [] for root files only. Use the returned path and retry with the same session ID."
     )]
     async fn acquire(&self, Parameters(request): Parameters<Acquire>) -> CallToolResult {
         let repo = self.0.clone();
         respond(move || repo.acquire(request)).await
+    }
+
+    #[tool(
+        description = "Grow an assigned sparse checkout in place. Supply directories to add, or all: true for the full checkout."
+    )]
+    async fn expand(&self, Parameters(request): Parameters<Expand>) -> CallToolResult {
+        let repo = self.0.clone();
+        respond(move || repo.expand(request)).await
     }
 
     #[tool(

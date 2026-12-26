@@ -1,13 +1,16 @@
 mod git;
 mod mcp;
+mod storage;
 mod workspace;
 
 use std::{path::PathBuf, process::ExitCode};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use git::Checkout;
 use serde_json::json;
-use workspace::{Acquire, Release, Workspaces};
+use storage::{Report, Storage};
+use workspace::{Acquire, Expand, Release, Workspaces};
 
 const BIN_NAME: &str = env!("CARGO_BIN_NAME");
 
@@ -31,12 +34,73 @@ struct Cli {
 enum Command {
     /// List all Git worktrees, including ones created by other tools.
     List,
+    /// Measure working files and build output without changing any checkout.
+    Storage(Storage),
     /// Reserve a branch in an isolated worktree and print its location.
     Acquire(Acquire),
+    /// Add directories to an assigned sparse worktree, or expand it with --all.
+    Expand(Expand),
     /// End an assignment, keeping the checkout and all local files.
     Release(Release),
-    /// Serve inspect, acquire and release over MCP on standard I/O.
+    /// Serve worktree tools over MCP on standard I/O.
     Mcp,
+}
+
+fn selection(checkout: &Checkout) -> String {
+    match checkout {
+        Checkout::Full => "full".into(),
+        Checkout::Patterns => "sparse: custom patterns".into(),
+        Checkout::Sparse { directories } if directories.is_empty() => "sparse: root files".into(),
+        Checkout::Sparse { directories } => format!("sparse: {}", directories.join(", ")),
+    }
+}
+
+fn size(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    for unit in ["KiB", "MiB", "GiB"] {
+        if value < 1024.0 {
+            return format!("{value:.1} {unit}");
+        }
+        value /= 1024.0;
+    }
+    format!("{value:.1} TiB")
+}
+
+fn print_storage(report: Report) {
+    for row in report.worktrees {
+        let branch = row.tree.branch.as_deref().unwrap_or("-");
+        println!("{branch}\t{}", row.tree.path.display());
+        if let Some(usage) = row.usage {
+            println!(
+                "  {} allocated · {} logical · {} files · {} skipped",
+                size(usage.total.allocated_bytes),
+                size(usage.total.logical_bytes),
+                usage.total.files,
+                usage.skipped,
+            );
+            println!(
+                "  tracked {} · untracked {} · other ignored {}",
+                size(usage.tracked.allocated_bytes),
+                size(usage.untracked.allocated_bytes),
+                size(usage.ignored.allocated_bytes),
+            );
+            println!(
+                "  Cargo estimates: cache {} · artifacts {} · activity: {}",
+                size(usage.cargo_cache.allocated_bytes),
+                size(usage.cargo_artifacts.allocated_bytes),
+                usage.cargo_activity.label(),
+            );
+        } else if let Some(error) = row.error {
+            println!("  {error}");
+        }
+    }
+    println!(
+        "Total measured: {} allocated (may include shared blocks)",
+        size(report.total.allocated_bytes)
+    );
 }
 
 fn run(cli: Cli) -> Result<()> {
@@ -66,6 +130,13 @@ fn run(cli: Cli) -> Result<()> {
                     if tree.prunable {
                         flags.push("prunable");
                     }
+                    let sparse;
+                    if let Some(checkout) = &item.checkout
+                        && !matches!(checkout, Checkout::Full)
+                    {
+                        sparse = selection(checkout);
+                        flags.push(&sparse);
+                    }
                     let branch = tree.branch.as_deref().unwrap_or(if tree.bare {
                         "(bare)"
                     } else {
@@ -75,13 +146,42 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
+        Command::Storage(request) => {
+            let report = workspaces.storage(request)?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&report)?);
+            } else {
+                print_storage(report);
+            }
+        }
         Command::Acquire(request) => {
             let claim = workspaces.acquire(request)?;
             if cli.json {
                 println!("{}", serde_json::to_string(&claim)?);
             } else {
                 println!("{}", claim.path.display());
+                if !matches!(claim.checkout, Checkout::Full) {
+                    eprintln!("{}", selection(&claim.checkout));
+                    if matches!(claim.checkout, Checkout::Sparse { .. }) {
+                        eprintln!(
+                            "To add directories: {BIN_NAME} expand {} <dir>...",
+                            claim.assignment
+                        );
+                    }
+                }
                 eprintln!("To release: {BIN_NAME} release {}", claim.assignment);
+            }
+        }
+        Command::Expand(request) => {
+            let expanded = workspaces.expand(request)?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&expanded)?);
+            } else {
+                println!(
+                    "{}\t{}",
+                    selection(&expanded.checkout),
+                    expanded.path.display()
+                );
             }
         }
         Command::Release(request) => {
