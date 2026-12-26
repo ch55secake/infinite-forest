@@ -91,6 +91,12 @@ fn private_size(bytes: Option<u64>) -> String {
     bytes.map(size).unwrap_or_else(|| "unknown".into())
 }
 
+fn print_reuse(files: Option<u64>) {
+    if let Some(files) = files {
+        println!("  Reused private-byte estimates for {files} files");
+    }
+}
+
 fn print_storage(report: Report) {
     for (id, volume) in report.volumes {
         print_volume(id, volume);
@@ -99,6 +105,7 @@ fn print_storage(report: Report) {
         let branch = row.tree.branch.as_deref().unwrap_or("-");
         println!("{branch}\t{}", row.tree.path.display());
         if let Some(usage) = row.usage {
+            print_reuse(usage.reused_files);
             println!(
                 "  {} private · {} allocated · {} logical · {} files · {} skipped",
                 private_size(usage.total.private_bytes),
@@ -188,6 +195,7 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string(&report)?);
             } else {
                 report.print(|preview| {
+                    print_reuse(preview.reused_files);
                     for (id, volume) in preview.volumes {
                         print_volume(id, volume);
                     }
