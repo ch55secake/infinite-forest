@@ -72,9 +72,11 @@ Hold the profile locks, stage independent file clones outside the worktree,
 and install the cache without replacement. Skip cloning if a required check
 fails. The package managers own their download stores; Nova owns its replicas.
 
-## Storage budgets
+## Host operations
 
-Budgets use allocated bytes and filesystem free
+Read host aliases from the common Git directory, never from branch content.
+Run each inventory on its owning host using noninteractive SSH. Keep remote
+errors local to that host. Budgets use allocated bytes and filesystem free
 space. Candidate selection is advisory: exclude assigned, externally owned,
 locked, incomplete and unknown-activity checkouts.
 

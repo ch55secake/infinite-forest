@@ -15,6 +15,7 @@ use crate::git::{self, Checkout, Repository, Worktree};
 use crate::storage::{self, Optimize, Preview, Report, Storage};
 use crate::{
     cache,
+    fleet::{List, Scope},
     review::{self, Review, Reviewed},
 };
 
@@ -64,12 +65,12 @@ pub struct Release {
     assignment: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Inventory {
     pub worktrees: Vec<Entry>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Entry {
     #[serde(flatten)]
     pub tree: Worktree,
@@ -162,7 +163,7 @@ impl Workspaces {
         })
     }
 
-    pub fn inspect(&self) -> Result<Inventory> {
+    fn inventory(&self) -> Result<Inventory> {
         let mut worktrees = Vec::new();
         for tree in self.repo.worktrees()? {
             let (record, checkout) = match self.repo.verify(&tree) {
@@ -179,12 +180,35 @@ impl Workspaces {
         Ok(Inventory { worktrees })
     }
 
-    pub fn storage(&self, request: Storage) -> Result<Report> {
-        storage::report(&self.repo, &request)
+    pub fn inspect(&self, request: List) -> Result<Scope<Inventory>> {
+        Scope::collect(&self.repo, request.all_hosts, self.inventory()?, &["list"])
     }
 
-    pub fn optimize(&self, request: Optimize) -> Result<Preview> {
-        storage::preview(&self.repo, self.inspect()?, &request)
+    pub fn storage(&self, request: Storage) -> Result<Scope<Report>> {
+        let mut args = vec!["storage"];
+        if let Some(branch) = request.branch.as_deref() {
+            args.extend(["--", branch]);
+        }
+        Scope::collect(
+            &self.repo,
+            request.all_hosts,
+            storage::report(&self.repo, &request)?,
+            &args,
+        )
+    }
+
+    pub fn optimize(&self, request: Optimize) -> Result<Scope<Preview>> {
+        let budget = request.budget_gib.map(|n| n.to_string());
+        let free = request.min_free_gib.map(|n| n.to_string());
+        let mut args = vec!["optimize", "--preview"];
+        if let Some(value) = budget.as_deref() {
+            args.extend(["--budget-gib", value]);
+        }
+        if let Some(value) = free.as_deref() {
+            args.extend(["--min-free-gib", value]);
+        }
+        let preview = storage::preview(&self.repo, self.inventory()?, &request)?;
+        Scope::collect(&self.repo, request.all_hosts, preview, &args)
     }
 
     pub fn review(&self, request: Review) -> Result<Reviewed> {

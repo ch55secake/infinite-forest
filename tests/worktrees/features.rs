@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 #[test]
 fn closest_checkout_shares_data_but_reports_independent_private_writes() {
@@ -255,4 +256,56 @@ fn budget_preview_ignores_assignments_and_locked_profiles_and_preserves_files() 
     assert_eq!(candidate["cache"]["logical_bytes"], 5 + 8);
     assert_eq!(fs::read(profile.join("deps/lib")).unwrap(), b"cache");
     assert_eq!(fs::read(profile.join("notes")).unwrap(), b"keep");
+}
+
+// Exercise the real command and quoting against a separate clone.
+// Only the SSH connection itself is replaced.
+#[test]
+fn ssh_inventory_keeps_available_hosts_when_one_is_offline() {
+    let repo = Repo::new();
+    let remote = repo.main.with_file_name("remote's repo");
+    git(
+        &repo.main,
+        &["clone", "--no-local", ".", remote.to_str().unwrap()],
+    );
+    let bin = repo.main.with_file_name("bin");
+    fs::create_dir(&bin).unwrap();
+    symlink(env!("CARGO_BIN_EXE_inforest"), bin.join("inforest")).unwrap();
+    let ssh = bin.join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/bin/sh
+while [ "$1" != -- ]; do shift; done
+[ "$2" = online ] || exit 255
+exec sh -c "$3"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = json!({"hosts":{
+        "online":{"repository":remote,"root":remote.with_file_name("remote tasks")},
+        "offline":{"repository":remote}
+    }});
+    fs::write(
+        repo.main.join(".git/infinite-forest-hosts.json"),
+        config.to_string(),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        repo.cli(&repo.main)
+            .arg("--json")
+            .args(args)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .output()
+            .unwrap()
+    };
+    for cmd in ["list", "storage", "optimize"] {
+        let report: Value = serde_json::from_str(&success(run(&[cmd, "--all-hosts"]))).unwrap();
+        assert_eq!(report["hosts"][0]["host"], "local");
+        assert!(report["hosts"][1]["error"].is_string());
+        assert!(report["hosts"][2]["data"].is_object(), "{report}");
+    }
 }

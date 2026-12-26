@@ -151,23 +151,35 @@ Allocated blocks may be shared by copy-on-write clones, so they don't tell
 you how much space deleting a file would free. Unavailable checkouts have
 `usage: null` and an `error`. See the [measurement details](docs/design.md#storage-report).
 
-## Set storage limits
+## Monitor machines
 
-Put optional limits in `infinite-forest-hosts.json` under the directory
-printed by `git rev-parse --path-format=absolute --git-common-dir`:
+Each repository can have its own SSH destinations and storage limits. On
+each machine put its settings in `infinite-forest-hosts.json` under the
+directory printed by `git rev-parse --path-format=absolute --git-common-dir`.
+All settings are optional. Use SSH aliases, absolute remote paths and the
+same `inforest` version on each host's noninteractive `PATH`.
 
 ```json
-{"budget_gib": 100, "min_free_gib": 25}
+{
+  "budget_gib": 100,
+  "min_free_gib": 25,
+  "hosts": {
+    "aegis": {"repository": "/home/me/project", "root": "/home/me/tasks"}
+  }
+}
 ```
 
 ```sh
-inforest optimize --preview
+inforest list --all-hosts
+inforest storage --all-hosts
+inforest optimize --preview --all-hosts
 inforest optimize --preview --min-free-gib 30 --budget-gib 80
 ```
 
 `storage` flags volumes over the allocated workspace budget or below the
 free-space limit. `optimize` ranks idle, managed Cargo caches for review.
-It never deletes files. Limits apply per volume.
+It never deletes files. Unreachable machines report an error alongside the
+other results. Limits apply per volume on each machine.
 
 ## JSON for scripts
 
@@ -227,9 +239,9 @@ clients using `mcpServers`:
 4. Call `storage` with `{"branch":"feature/test"}` to measure the checkout.
 5. Call `release` with `{"assignment":"<saved ID>"}` when finished.
 
-Use `review` with a `revision` and optional `file` or `base`.
-`acquire` accepts `"warm":true`. Use `cache` with `{}`.
-Use `optimize` with `{"preview":true}` to review idle caches.
+`inspect`, `storage` and `optimize` accept `"all_hosts":true`. `acquire`
+accepts `"warm":true`. Use `cache` with `{}`, `review` with a `revision` and
+optional `file` or `base`.
 
 Tool failures set `isError` and return `structuredContent.error`. Disconnecting
 does not release an assignment. Retry `acquire` with the original arguments
