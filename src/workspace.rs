@@ -28,6 +28,10 @@ pub struct Acquire {
     /// Check out selected directories (repeatable). With no directories, start with root files only.
     #[arg(long, num_args = 0..=1, value_name = "DIR")]
     sparse: Option<Vec<String>>,
+    /// Let Git write every file instead of sharing unchanged data on supported filesystems.
+    #[arg(long)]
+    #[serde(default)]
+    no_copy_on_write: bool,
 }
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
@@ -74,6 +78,7 @@ pub struct Acquired {
     pub assignment: String,
     created: bool,
     pub checkout: Checkout,
+    pub cloned: git::Cloned,
 }
 
 #[derive(Serialize)]
@@ -208,6 +213,7 @@ impl Workspaces {
             session,
             base,
             sparse,
+            no_copy_on_write,
         } = request;
         ensure!(
             !session.trim().is_empty() && !session.contains(char::is_control),
@@ -223,6 +229,7 @@ impl Workspaces {
         );
         let created = existing.is_none();
         let new_tree;
+        let mut cloned = git::Cloned::default();
         let (tree, admin, mut record) = if let Some(tree) = existing {
             ensure!(
                 !tree.locked && !tree.missing && !tree.prunable,
@@ -239,9 +246,13 @@ impl Workspaces {
             (tree, admin, record)
         } else {
             let path = self.destination(&branch, &trees)?;
-            new_tree = self
-                .repo
-                .add(&branch, base.as_deref(), &path, sparse.as_deref())?;
+            (new_tree, cloned) = self.repo.add(
+                &branch,
+                base.as_deref(),
+                &path,
+                sparse.as_deref(),
+                !no_copy_on_write,
+            )?;
             let admin = self.repo.admin(&path)?;
             let metadata = path.symlink_metadata()?;
             let record = Record {
@@ -291,6 +302,7 @@ impl Workspaces {
             assignment,
             created,
             checkout,
+            cloned,
         })
     }
 

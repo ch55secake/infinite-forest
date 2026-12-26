@@ -326,6 +326,7 @@ dependencies = [
  "anyhow",
  "clap",
  "rmcp",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

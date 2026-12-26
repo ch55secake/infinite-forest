@@ -164,6 +164,13 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string(&claim)?);
             } else {
                 println!("{}", claim.path.display());
+                if claim.cloned.files > 0 {
+                    eprintln!(
+                        "Copy-on-write: {} files ({} logical)",
+                        claim.cloned.files,
+                        size(claim.cloned.logical_bytes)
+                    );
+                }
                 if !matches!(claim.checkout, Checkout::Full) {
                     eprintln!("{}", selection(&claim.checkout));
                     if matches!(claim.checkout, Checkout::Sparse { .. }) {

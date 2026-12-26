@@ -109,10 +109,142 @@ impl Repo {
         assert!(out.stdout.is_empty());
         assert!(serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"].is_string());
     }
+
+    fn assert_cloned(&self, claim: &Value, expected: &[&str]) {
+        // Exercise the positive path on capable volumes and the Git fallback
+        // on, for example, ext4. Probe independently of the reported result.
+        let source = fs::File::open(self.main.join(".gitignore")).unwrap();
+        let dir = tempfile::tempdir_in(&self.root).unwrap();
+        let probe = dir.path().join("probe");
+        #[cfg(target_os = "macos")]
+        let supported = rustix::fs::fclonefileat(
+            source,
+            rustix::fs::CWD,
+            probe,
+            rustix::fs::CloneFlags::empty(),
+        )
+        .is_ok();
+        #[cfg(target_os = "linux")]
+        let supported = rustix::fs::ioctl_ficlone(fs::File::create(probe).unwrap(), source).is_ok();
+        let files = if supported { expected } else { &[] };
+        let bytes: u64 = files
+            .iter()
+            .map(|p| self.main.join(p).metadata().unwrap().len())
+            .sum();
+        assert_eq!(
+            claim["cloned"],
+            json!({"files":files.len(),"logical_bytes":bytes})
+        );
+    }
 }
 
 const ACQUIRE: &[&str] = &["acquire", "feature/test", "--session", "agent-a"];
 const COMPETE: &[&str] = &["acquire", "feature/test", "--session", "agent-b"];
+
+#[test]
+fn copy_on_write_isolates_edits_and_never_seeds_local_changes() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let repo = Repo::new();
+    let name = "data\twith\nspaces";
+    let original = vec![42; 1024 * 1024];
+    fs::write(repo.main.join(name), &original).unwrap();
+    fs::write(repo.main.join("run"), "#!/bin/sh\n").unwrap();
+    fs::set_permissions(repo.main.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(repo.main.join("staged"), "committed").unwrap();
+    repo.commit();
+    // Even a clean-looking index is not proof of the working bytes.
+    git(
+        &repo.main,
+        &["update-index", "--assume-unchanged", "tracked"],
+    );
+    fs::write(repo.main.join("tracked"), "modified").unwrap();
+    fs::write(repo.main.join("staged"), "uncommitted").unwrap();
+    git(&repo.main, &["add", "staged"]);
+    for file in ["untracked", "ignored"] {
+        fs::write(repo.main.join(file), "local only").unwrap();
+    }
+    let claim = repo.run(ACQUIRE);
+    let path = Path::new(claim["path"].as_str().unwrap());
+    repo.assert_cloned(&claim, &[".gitignore", name, "run"]);
+    assert!(git(path, &["status", "--porcelain", "--ignored"]).is_empty());
+    assert_eq!(fs::read(path.join("tracked")).unwrap(), b"original");
+    assert_eq!(fs::read(path.join("staged")).unwrap(), b"committed");
+    assert_ne!(path.join("run").metadata().unwrap().mode() & 0o100, 0);
+    let source = repo.main.join(name);
+    let linked = path.join(name);
+    assert_ne!(
+        source.metadata().unwrap().ino(),
+        linked.metadata().unwrap().ino()
+    );
+    assert_eq!(fs::read(&linked).unwrap(), original);
+    fs::write(&linked, "task edit").unwrap();
+    assert_eq!(fs::read(&source).unwrap(), original);
+    fs::write(&source, "main edit").unwrap();
+    let retry = repo.run(ACQUIRE);
+    assert_eq!(retry["cloned"], json!({"files":0,"logical_bytes":0}));
+    assert_eq!(fs::read(&linked).unwrap(), b"task edit");
+    assert_eq!(fs::read(repo.main.join("tracked")).unwrap(), b"modified");
+    assert_eq!(fs::read(repo.main.join("staged")).unwrap(), b"uncommitted");
+}
+
+#[test]
+fn copy_on_write_respects_the_requested_tree_filters_links_and_hooks() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let repo = Repo::new();
+    fs::write(
+        repo.main.join(".gitattributes"),
+        "filtered filter=example\nline text eol=crlf\n",
+    )
+    .unwrap();
+    fs::write(repo.main.join("filtered"), "raw\n").unwrap();
+    fs::write(repo.main.join("line"), "one\n").unwrap();
+    symlink("tracked", repo.main.join("link")).unwrap();
+    fs::create_dir(repo.main.join("dir")).unwrap();
+    fs::write(repo.main.join("dir/file"), "same bytes").unwrap();
+    repo.commit();
+    fs::write(repo.main.join("tracked"), "later").unwrap();
+    repo.commit();
+    let outside = repo.main.with_file_name("outside");
+    fs::rename(repo.main.join("dir"), &outside).unwrap();
+    symlink(&outside, repo.main.join("dir")).unwrap();
+    git(
+        &repo.main,
+        &["config", "filter.example.smudge", "sed s/raw/converted/"],
+    );
+    git(
+        &repo.main,
+        &["config", "filter.example.clean", "sed s/converted/raw/"],
+    );
+    let hook = repo.main.join(".git/hooks/post-checkout");
+    fs::write(&hook, "#!/bin/sh\ncat tracked >> ignored\n").unwrap();
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+    for branch in ["automatic", "ordinary"] {
+        let mut args = vec!["acquire", branch, "--session", "a", "--base", "HEAD~1"];
+        if branch == "ordinary" {
+            args.push("--no-copy-on-write");
+        }
+        let claim = repo.run(&args);
+        let path = Path::new(claim["path"].as_str().unwrap());
+        if branch == "ordinary" {
+            assert_eq!(claim["cloned"]["files"], 0);
+        } else {
+            repo.assert_cloned(&claim, &[".gitignore", ".gitattributes"]);
+        }
+        assert!(git(path, &["status", "--porcelain"]).is_empty());
+        assert_eq!(fs::read(path.join("ignored")).unwrap(), b"original");
+        assert_eq!(fs::read(path.join("filtered")).unwrap(), b"converted\n");
+        assert_eq!(fs::read(path.join("line")).unwrap(), b"one\r\n");
+        assert_eq!(
+            fs::read_link(path.join("link")).unwrap(),
+            Path::new("tracked")
+        );
+        assert!(path.join("dir").symlink_metadata().unwrap().is_dir());
+        assert_eq!(fs::read(path.join("dir/file")).unwrap(), b"same bytes");
+    }
+}
 
 #[test]
 fn git_sees_the_same_checkout_before_and_after_release() {
@@ -182,6 +314,17 @@ fn sparse_checkout_never_materializes_unrequested_files() {
     ];
     let claim = repo.run(&args);
     let path = Path::new(claim["path"].as_str().unwrap());
+    repo.assert_cloned(
+        &claim,
+        &[
+            ".gitignore",
+            ".gitattributes",
+            "tracked",
+            "apps/manifest",
+            "apps/my service/file",
+            "docs/file",
+        ],
+    );
     assert!(path.join("apps/my service/file").is_file());
     assert!(path.join("apps/manifest").is_file());
     assert!(path.join("docs/file").is_file());
@@ -533,6 +676,7 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
     };
     let args = json!({"branch":"feature/test","session":"agent-a","sparse":[]});
     let claim = call(3, "acquire", args.clone());
+    repo.assert_cloned(&claim["structuredContent"], &[".gitignore", "tracked"]);
     assert_eq!(
         claim["structuredContent"]["checkout"]["directories"],
         json!([])

@@ -34,8 +34,8 @@ operations. Keep this workflow usable offline.
 ## Small checkouts
 
 For a sparse request, validate directories at the selected commit, register
-with `git worktree add --no-checkout`, set the cone and sparse index, then
-populate the index and working files with `git read-tree -mu HEAD`. Git enables
+with `git worktree add --no-checkout`, then set the cone and sparse index
+before populating the worktree. Git enables
 worktree-specific configuration and owns the selection. Read it live so a
 change made through Git is visible in `inspect`. A sparse checkout is still
 a normal branch and registration.
@@ -45,6 +45,25 @@ Expansion only adds directories or disables sparsity. Git can delete ignored
 files in other excluded directories when it reapplies a cone, so first check
 the boundary of the cone for local data. Other Git clients do not share the
 assignment lock: avoid editing excluded paths during expansion.
+
+## Copy-on-write creation
+
+On each machine, use the calling checkout as a source of file data. Probe
+native cloning under the worktree root before opting into `--no-checkout`.
+Bare repositories, different volumes and unsupported filesystems use the
+ordinary Git path. Sharing is local to the filesystem.
+
+Load the target index with `read-tree -m`, then apply skip-worktree bits with
+`read-tree -mu` on the same commit. Match regular files by raw path, mode
+and blob ID in both indexes. Leave conversions, links and submodules to Git.
+An index match alone cannot rule out local edits. Clone to a private temporary
+directory with `fclonefileat` (macOS) or `FICLONE` (Linux), then hash the
+snapshot with Git without filters. Install only exact matches, without
+overwriting existing paths. Never hard-link working files.
+
+Refresh the cloned entries and let `checkout-index` write the rest. This
+avoids first writing a full second copy. The `cloned` counters describe
+creation, not live shared extents. Reuse and expansion do not reclone files.
 
 ## Storage report
 
