@@ -9,8 +9,11 @@ without a service, editor plugin or agent host.
 
 ## Install
 
-On macOS or Linux, use current stable Rust and modern Git (2.37 or newer).
-From this source checkout:
+On macOS or Linux, install Git 2.37 or newer. Download the `darwin` or `linux`
+archive for your CPU (`arm64` or `amd64`) from [GitHub Releases](https://github.com/ch55secake/infinite-forest/releases).
+Verify it against `checksums.txt`, extract `inforest` and put it on your `PATH`.
+
+To build from this source checkout with stable Rust:
 
 ```sh
 cargo install --locked --path .

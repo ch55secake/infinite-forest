@@ -15,7 +15,11 @@ use workspace::{Acquire, Expand, Release, Workspaces};
 const BIN_NAME: &str = env!("CARGO_BIN_NAME");
 
 #[derive(Parser)]
-#[command(name = BIN_NAME, version, about)]
+#[command(
+    name = BIN_NAME,
+    version = option_env!("INFOREST_RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+    about
+)]
 struct Cli {
     /// Run against this repository or one of its linked worktrees.
     #[arg(short = 'C', default_value = ".", global = true)]
