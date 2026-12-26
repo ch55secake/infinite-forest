@@ -48,10 +48,10 @@ assignment lock: avoid editing excluded paths during expansion.
 
 ## Copy-on-write creation
 
-On each machine, use the calling checkout as a source of file data. Probe
-native cloning under the worktree root before opting into `--no-checkout`.
-Bare repositories, different volumes and unsupported filesystems use the
-ordinary Git path. Sharing is local to the filesystem.
+Probe native cloning under the worktree root before opting into `--no-checkout`.
+Rank available registrations on that volume by matching index records,
+excluding known working changes. Try the caller first and stop at a perfect
+match. Sharing is local to the filesystem.
 
 Load the target index with `read-tree -m`, then apply skip-worktree bits with
 `read-tree -mu` on the same commit. Match regular files by raw path, mode
@@ -74,8 +74,10 @@ the totals. Nested repositories, special files and entries that disappear
 during inspection contribute to `skipped`. A scan is a live sample.
 
 Sizes are file lengths and allocated 512-byte blocks. Deduplicate by device
-and inode, including across worktrees in the aggregate. Neither measurement
-establishes private bytes on filesystems with shared extents.
+and inode, including across worktrees in the aggregate. Query APFS private
+size or count unshared FIEMAP extents on XFS and Btrfs separately. An
+inconclusive file makes the corresponding private total unknown. A private
+byte count does not predict the space reclaimed by deleting one hard link.
 
 For ignored files, a Cargo lock file alongside `.fingerprint` and `deps`
 identifies a possible Cargo profile. Estimate `cargo_cache` from `incremental`,

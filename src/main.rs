@@ -76,13 +76,18 @@ fn size(bytes: u64) -> String {
     format!("{value:.1} TiB")
 }
 
+fn private_size(bytes: Option<u64>) -> String {
+    bytes.map(size).unwrap_or_else(|| "unknown".into())
+}
+
 fn print_storage(report: Report) {
     for row in report.worktrees {
         let branch = row.tree.branch.as_deref().unwrap_or("-");
         println!("{branch}\t{}", row.tree.path.display());
         if let Some(usage) = row.usage {
             println!(
-                "  {} allocated · {} logical · {} files · {} skipped",
+                "  {} private · {} allocated · {} logical · {} files · {} skipped",
+                private_size(usage.total.private_bytes),
                 size(usage.total.allocated_bytes),
                 size(usage.total.logical_bytes),
                 usage.total.files,
@@ -175,11 +180,12 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string(&claim)?);
             } else {
                 println!("{}", claim.path.display());
-                if claim.cloned.files > 0 {
+                if let Some(source) = claim.cloned.source {
                     eprintln!(
-                        "Copy-on-write: {} files ({} logical)",
+                        "Copy-on-write: {} files ({} logical) from {}",
                         claim.cloned.files,
-                        size(claim.cloned.logical_bytes)
+                        size(claim.cloned.logical_bytes),
+                        source.display()
                     );
                 }
                 if !matches!(claim.checkout, Checkout::Full) {

@@ -372,7 +372,7 @@ impl Repository {
             return Ok((tree, Cloned::default()));
         }
         self.admin(destination)?;
-        let cloned = populate(destination, &oid, sparse, seed).with_context(|| {
+        let cloned = populate(self, destination, &oid, sparse, seed).with_context(|| {
             format!(
                 "could not populate {}; inspect it with Git",
                 destination.display()
@@ -403,6 +403,7 @@ impl Repository {
 }
 
 fn populate(
+    repo: &Repository,
     path: &Path,
     oid: &str,
     sparse: Option<&[String]>,
@@ -424,7 +425,7 @@ fn populate(
     // applies skip-worktree bits even for an inherited non-sparse index.
     output(git(path).args(["read-tree", "-m", oid]))?;
     output(git(path).args(["read-tree", "-mu", oid]))?;
-    let cloned = seed.install(path)?;
+    let cloned = seed.install(repo, path)?;
     if cloned.files > 0 {
         output(git(path).args(["update-index", "--ignore-missing", "--refresh"]))?;
     }

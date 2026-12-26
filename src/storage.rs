@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::git::{self, Repository, Worktree};
 
+mod private;
+
 #[derive(Args, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Storage {
@@ -34,11 +36,23 @@ pub struct Row {
     pub error: Option<String>,
 }
 
-#[derive(Default, Serialize, Clone, Copy)]
+#[derive(Serialize, Clone, Copy)]
 pub struct Size {
     pub files: u64,
     pub logical_bytes: u64,
     pub allocated_bytes: u64,
+    pub private_bytes: Option<u64>,
+}
+
+impl Default for Size {
+    fn default() -> Self {
+        Self {
+            files: 0,
+            logical_bytes: 0,
+            allocated_bytes: 0,
+            private_bytes: Some(0),
+        }
+    }
 }
 
 impl Size {
@@ -46,6 +60,10 @@ impl Size {
         self.files += other.files;
         self.logical_bytes += other.logical_bytes;
         self.allocated_bytes += other.allocated_bytes;
+        self.private_bytes = self
+            .private_bytes
+            .zip(other.private_bytes)
+            .map(|(a, b)| a + b);
     }
 }
 
@@ -209,6 +227,7 @@ fn measure(root: &Path, seen: &mut HashSet<Inode>, total: &mut Size) -> Result<U
                 files: 1,
                 logical_bytes: meta.len(),
                 allocated_bytes: meta.blocks() * 512,
+                private_bytes: private::bytes(&root.join(&path), &meta),
             };
             if meta.nlink() > 1 {
                 let link = links
