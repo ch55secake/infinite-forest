@@ -19,6 +19,9 @@ use crate::{
     review::{self, Review, Reviewed},
 };
 
+mod transfer;
+pub use transfer::Move;
+
 #[derive(Args, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Acquire {
@@ -109,6 +112,8 @@ struct Assignment {
     id: String,
     session: String,
     base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved_from: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -250,6 +255,15 @@ impl Workspaces {
     }
 
     pub fn acquire(&self, request: Acquire) -> Result<Acquired> {
+        let _lock = self.repo.lock()?;
+        self.acquire_locked(request, None)
+    }
+
+    fn acquire_locked(
+        &self,
+        request: Acquire,
+        incoming: Option<&transfer::Transfer>,
+    ) -> Result<Acquired> {
         let Acquire {
             branch,
             session,
@@ -263,7 +277,6 @@ impl Workspaces {
             !session.trim().is_empty() && !session.contains(char::is_control),
             "supply a non-empty session ID without control characters"
         );
-        let _lock = self.repo.lock()?;
         let trees = self.repo.worktrees()?;
         let mut matches = trees.iter().filter(|t| t.branch.as_ref() == Some(&branch));
         let existing = matches.next();
@@ -308,6 +321,18 @@ impl Workspaces {
             (&new_tree, admin, record)
         };
         let head = tree.head.clone().context("checkout has no HEAD")?;
+        if let Some(incoming) = incoming {
+            if created {
+                incoming.restore(&tree.path)?;
+            } else {
+                ensure!(
+                    record.writer.as_ref().and_then(|w| w.moved_from.as_ref())
+                        == Some(&incoming.assignment),
+                    "destination already has this branch checked out"
+                );
+            }
+            incoming.verify(&tree.path)?;
+        }
         let checkout = git::checkout(&tree.path)?;
         if let Some(directories) = &sparse {
             if !created {
@@ -323,7 +348,10 @@ impl Workspaces {
                 writer.session == session,
                 "{branch} is busy in another session"
             );
-            ensure!(writer.base == base, "retry with the original base");
+            ensure!(
+                incoming.is_some() || writer.base == base,
+                "retry with the original base"
+            );
             writer.id.clone()
         } else {
             ensure!(
@@ -334,7 +362,8 @@ impl Workspaces {
             record.writer = Some(Assignment {
                 id: id.clone(),
                 session,
-                base,
+                base: if incoming.is_some() { None } else { base },
+                moved_from: incoming.map(|t| t.assignment.clone()),
             });
             record.save(&admin)?;
             id

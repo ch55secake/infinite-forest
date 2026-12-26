@@ -56,7 +56,12 @@ pub fn quote(value: &str) -> String {
 }
 
 impl Remote {
-    pub fn call<T: DeserializeOwned>(&self, host: &str, args: &[&str]) -> Result<T> {
+    pub fn call<T: DeserializeOwned>(
+        &self,
+        host: &str,
+        args: &[&str],
+        input: Option<fs::File>,
+    ) -> Result<T> {
         ensure!(
             host != "local"
                 && !host.is_empty()
@@ -93,7 +98,7 @@ impl Remote {
                 host,
             ])
             .arg(command)
-            .stdin(Stdio::null())
+            .stdin(input.map(Stdio::from).unwrap_or_else(Stdio::null))
             .output()?;
         ensure!(
             result.status.success(),
@@ -129,7 +134,7 @@ impl<T: DeserializeOwned> Scope<T> {
             error: None,
         }];
         for (host, remote) in Config::load(repo)?.hosts {
-            let (data, error) = match remote.call(&host, args) {
+            let (data, error) = match remote.call(&host, args, None) {
                 Ok(data) => (Some(data), None),
                 Err(e) => (None, Some(format!("{e:#}"))),
             };

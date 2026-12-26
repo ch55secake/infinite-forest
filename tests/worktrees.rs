@@ -667,7 +667,15 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
     rpc(None, "notifications/initialized", json!({}));
     let tools = rpc(Some(2), "tools/list", json!({}));
     for name in [
-        "inspect", "acquire", "expand", "release", "storage", "review", "cache", "optimize",
+        "inspect",
+        "acquire",
+        "expand",
+        "release",
+        "storage",
+        "review",
+        "cache",
+        "optimize",
+        "move_worktree",
     ] {
         assert!(
             tools["tools"]

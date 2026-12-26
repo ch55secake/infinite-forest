@@ -49,6 +49,10 @@ enum Command {
     Review(review::Review),
     /// Print shell exports for machine-wide dependency stores.
     Cache,
+    /// Resume an assignment on another host; retain the original files.
+    Move(workspace::Move),
+    #[command(hide = true)]
+    Receive,
     /// Reserve a branch in an isolated worktree and print its location.
     Acquire(Acquire),
     /// Add directories to an assigned sparse worktree, or expand it with --all.
@@ -159,6 +163,16 @@ fn run(cli: Cli) -> Result<()> {
     let workspaces = Workspaces::open(&cli.directory, cli.root)?;
     match cli.command {
         Command::Cache => unreachable!(),
+        Command::Move(request) => {
+            let receipt = workspaces.move_to(request)?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&receipt)?);
+            } else {
+                println!("{}", receipt.path.display());
+                eprintln!("Remote assignment: {}", receipt.assignment);
+            }
+        }
+        Command::Receive => println!("{}", serde_json::to_string(&workspaces.receive()?)?),
         Command::Review(request) => {
             let review = workspaces.review(request)?;
             if cli.json {

@@ -46,6 +46,17 @@ async fn respond<T: Serialize>(
 #[tool_router(server_handler)]
 impl Server {
     #[tool(
+        description = "Resume a managed branch on a configured SSH host, including staged, unstaged and nonignored untracked files. Release the local assignment after verification."
+    )]
+    async fn move_worktree(
+        &self,
+        Parameters(request): Parameters<crate::workspace::Move>,
+    ) -> CallToolResult {
+        let repo = self.0.clone();
+        respond(move || repo.move_to(request)).await
+    }
+
+    #[tool(
         description = "List this repository's Git worktrees, including checkouts created by other tools."
     )]
     async fn inspect(&self, Parameters(request): Parameters<List>) -> CallToolResult {

@@ -258,10 +258,10 @@ fn budget_preview_ignores_assignments_and_locked_profiles_and_preserves_files() 
     assert_eq!(fs::read(profile.join("notes")).unwrap(), b"keep");
 }
 
-// Exercise the real command and quoting against a separate clone.
-// Only the SSH connection itself is replaced.
+// Exercise the real command, quoting and stdin protocol against a separate
+// clone. Only the SSH connection itself is replaced.
 #[test]
-fn ssh_inventory_keeps_available_hosts_when_one_is_offline() {
+fn ssh_inventory_and_handoff_preserve_git_state_and_survive_a_lost_receipt() {
     let repo = Repo::new();
     let remote = repo.main.with_file_name("remote's repo");
     git(
@@ -277,6 +277,9 @@ fn ssh_inventory_keeps_available_hosts_when_one_is_offline() {
         r#"#!/bin/sh
 while [ "$1" != -- ]; do shift; done
 [ "$2" = online ] || exit 255
+case "$3:$DROP_ACK" in
+  *receive*:1) sh -c "$3" >/dev/null; exit 1 ;;
+esac
 exec sh -c "$3"
 "#,
     )
@@ -291,7 +294,7 @@ exec sh -c "$3"
         config.to_string(),
     )
     .unwrap();
-    let run = |args: &[&str]| {
+    let run = |args: &[&str], drop_ack: bool| {
         repo.cli(&repo.main)
             .arg("--json")
             .args(args)
@@ -299,13 +302,111 @@ exec sh -c "$3"
                 "PATH",
                 format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
             )
+            .env("DROP_ACK", if drop_ack { "1" } else { "0" })
             .output()
             .unwrap()
     };
     for cmd in ["list", "storage", "optimize"] {
-        let report: Value = serde_json::from_str(&success(run(&[cmd, "--all-hosts"]))).unwrap();
+        let report: Value =
+            serde_json::from_str(&success(run(&[cmd, "--all-hosts"], false))).unwrap();
         assert_eq!(report["hosts"][0]["host"], "local");
         assert!(report["hosts"][1]["error"].is_string());
         assert!(report["hosts"][2]["data"].is_object(), "{report}");
     }
+    let claim = repo.run(ACQUIRE);
+    let src = Path::new(claim["path"].as_str().unwrap());
+    fs::write(src.join("tracked"), "new commit").unwrap();
+    git(
+        src,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-am",
+            "local",
+        ],
+    );
+    fs::write(src.join("tracked"), "staged").unwrap();
+    git(src, &["add", "tracked"]);
+    fs::write(src.join("tracked"), "working").unwrap();
+    fs::write(src.join("new file"), [0, 1, 255]).unwrap();
+    fs::write(src.join("ignored"), "keep local").unwrap();
+    let args = [
+        "move",
+        "feature/test",
+        "--assignment",
+        claim["assignment"].as_str().unwrap(),
+        "--host",
+        "online",
+    ];
+    let status = git(src, &["status", "--porcelain"]);
+    git(&remote, &["switch", "-c", "feature/test"]);
+    let conflict = run(&args, false);
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("already has this branch"));
+    assert_eq!(fs::read(remote.join("tracked")).unwrap(), b"original");
+    git(&remote, &["switch", "main"]);
+    git(&remote, &["branch", "-d", "feature/test"]);
+    assert!(!run(&args, true).status.success());
+    let entries: Value = serde_json::from_str(&success(
+        repo.cli(&remote).args(["--json", "list"]).output().unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(entries["worktrees"][1]["session"], "agent-a");
+    let received = Path::new(entries["worktrees"][1]["path"].as_str().unwrap());
+    fs::write(received.join("tracked"), "changed during handoff").unwrap();
+    assert!(!run(&args, false).status.success());
+    assert_eq!(
+        fs::read(received.join("tracked")).unwrap(),
+        b"changed during handoff"
+    );
+    fs::write(received.join("tracked"), "working").unwrap();
+    assert_eq!(repo.run(ACQUIRE)["assignment"], claim["assignment"]);
+    let result: Value = serde_json::from_str(&success(run(&args, false))).unwrap();
+    let dst = Path::new(result["path"].as_str().unwrap());
+    assert_eq!(
+        git(src, &["rev-parse", "HEAD"]),
+        git(dst, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(git(dst, &["status", "--porcelain"]), status);
+    assert_eq!(git(dst, &["show", ":tracked"]), "staged");
+    assert_eq!(fs::read(dst.join("tracked")).unwrap(), b"working");
+    assert_eq!(fs::read(dst.join("new file")).unwrap(), [0, 1, 255]);
+    assert!(!dst.join("ignored").exists());
+    assert_eq!(git(src, &["status", "--porcelain"]), status);
+    assert_eq!(fs::read(src.join("ignored")).unwrap(), b"keep local");
+    repo.reject(&["release", claim["assignment"].as_str().unwrap()]);
+    assert!(
+        success(
+            repo.cli(&remote)
+                .args(["release", result["assignment"].as_str().unwrap()])
+                .output()
+                .unwrap()
+        )
+        .contains("Released")
+    );
+    let sparse = repo.run(&["acquire", "sparse", "--session", "s", "--sparse"]);
+    let args = [
+        "move",
+        "sparse",
+        "--assignment",
+        sparse["assignment"].as_str().unwrap(),
+        "--host",
+        "online",
+    ];
+    let src = Path::new(sparse["path"].as_str().unwrap());
+    fs::write(src.join("tracked"), "sparse edit").unwrap();
+    assert!(!run(&args, false).status.success());
+    git(src, &["restore", "tracked"]);
+    let result: Value = serde_json::from_str(&success(run(&args, false))).unwrap();
+    assert_eq!(result["state"]["sparse"], json!([]));
+    assert_eq!(
+        git(
+            Path::new(result["path"].as_str().unwrap()),
+            &["config", "--bool", "core.sparsecheckout"]
+        ),
+        "true\n"
+    );
 }
