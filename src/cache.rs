@@ -12,6 +12,7 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::Serialize;
 
 use crate::git::{Checkout, Cloned, Repository, bytes, checkout, cow, git, output};
+use crate::parallel;
 
 // Package managers own these stores. Keep mutable install trees and target
 // directories local to each task, even when the download cache is shared.
@@ -121,30 +122,51 @@ fn open(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn copy_tree(from: &Path, to: &Path, stats: &mut Cloned) -> Result<()> {
-    directory(from)?;
-    fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        let dest = to.join(entry.file_name());
-        let meta = entry.metadata()?;
-        ensure!(
-            entry.file_name() != ".git" && !meta.is_symlink(),
-            "nested repository or symlink in cache"
-        );
-        if meta.is_dir() {
-            copy_tree(&entry.path(), &dest, stats)?;
-        } else {
-            ensure!(meta.is_file(), "special file in cache");
-            let file = open(&entry.path())?;
-            let mode = meta.permissions().mode() & 0o700;
-            cow::clone_file(&file, &dest, mode).context("cache cloning unavailable")?;
-            File::open(&dest)?.set_times(FileTimes::new().set_modified(meta.modified()?))?;
-            stats.files += 1;
-            stats.logical_bytes += meta.len();
+fn clone_profile(profile: &Path, debug: &Path) -> Result<Cloned> {
+    let source = File::open(profile)?;
+    let mut dirs = directories(profile)?;
+    let mut files = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        let from = profile.join(&dir);
+        directory(&from)?;
+        fs::create_dir_all(debug.join(&dir))?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let kind = entry.file_type()?;
+            ensure!(
+                name != ".git" && !kind.is_symlink(),
+                "nested repository or symlink in cache"
+            );
+            if kind.is_dir() {
+                dirs.push(dir.join(name));
+            } else {
+                ensure!(kind.is_file(), "special file in cache");
+                files.push(dir.join(name));
+            }
         }
     }
-    Ok(())
+    ensure!(!files.is_empty(), "empty or unrecognized Cargo profile");
+
+    // One large deps/ directory should use all workers too. Reopen each
+    // component without following links after the walk, under the Cargo locks.
+    let batches = parallel::map(files.chunks(32), |batch| -> Result<u64> {
+        let mut bytes = 0;
+        for path in batch {
+            let (file, meta) = cow::open_source(&source, path)?;
+            let dest = debug.join(path);
+            cow::clone_file(&file, &dest, meta.permissions().mode() & 0o700)
+                .with_context(|| format!("could not clone {}", path.display()))?;
+            File::open(&dest)?.set_times(FileTimes::new().set_modified(meta.modified()?))?;
+            bytes += meta.len();
+        }
+        Ok(bytes)
+    });
+    Ok(Cloned {
+        files: files.len() as u64,
+        logical_bytes: batches.into_iter().sum::<Result<_>>()?,
+        source: None,
+    })
 }
 
 fn clean(path: &Path, oid: &str) -> Result<()> {
@@ -221,12 +243,7 @@ fn seed(repo: &Repository, dest: &Path, oid: &str) -> Result<Cloned> {
     fs::create_dir(&debug)?;
     // A new, unlocked inode for this checkout, never the donor's build lock.
     File::create_new(debug.join(".cargo-lock"))?;
-    let mut stats = Cloned::default();
-    for dir in directories(&profile)? {
-        copy_tree(&profile.join(&dir), &debug.join(&dir), &mut stats)
-            .with_context(|| format!("could not clone {}", dir.display()))?;
-    }
-    ensure!(stats.files > 0, "empty or unrecognized Cargo profile");
+    let mut stats = clone_profile(&profile, &debug)?;
     clean(&source, oid)?;
     renameat_with(
         CWD,
