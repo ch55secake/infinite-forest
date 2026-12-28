@@ -621,6 +621,36 @@ fn external_detached_locked_and_missing_checkouts_are_not_available() {
 }
 
 #[test]
+fn assignment_lookup_follows_git_moves_and_rejects_obsolete_records() {
+    let repo = Repo::new();
+    let other = repo.run(&["acquire", "another", "--session", "other"]);
+    let claim = repo.run(ACQUIRE);
+    let moved = repo.root.join("renamed checkout");
+    git(
+        &repo.main,
+        &[
+            "worktree",
+            "move",
+            claim["path"].as_str().unwrap(),
+            moved.to_str().unwrap(),
+        ],
+    );
+    let release = ["release", claim["assignment"].as_str().unwrap()];
+    assert_eq!(repo.run(&release)["path"], moved.to_str().unwrap());
+
+    let next = repo.run(COMPETE);
+    git(&moved, &["switch", "-c", "changed"]);
+    repo.reject(&["release", next["assignment"].as_str().unwrap()]);
+    git(&moved, &["switch", "feature/test"]);
+    repo.reject(&release);
+    assert_eq!(repo.run(COMPETE)["assignment"], next["assignment"]);
+    assert_eq!(
+        repo.run(&["acquire", "another", "--session", "other"])["assignment"],
+        other["assignment"]
+    );
+}
+
+#[test]
 fn changed_branch_and_same_path_replacement_invalidate_the_claim() {
     let repo = Repo::new();
     let claim = repo.run(ACQUIRE);

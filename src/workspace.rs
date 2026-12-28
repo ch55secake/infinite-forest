@@ -134,6 +134,23 @@ struct Record {
 const RECORD_FILE: &str = "infinite-forest-v1.json";
 
 impl Record {
+    // Use the existing registrations only to choose which branch to try first.
+    // A stale hint cannot grant ownership or prevent the normal search.
+    fn branch_hint(repo: &Repository, assignment: &str) -> Option<String> {
+        let entries = fs::read_dir(repo.common().join("worktrees")).ok()?;
+        entries.filter_map(Result::ok).find_map(|entry| {
+            if !entry.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let path = entry.path().join(RECORD_FILE);
+            if !path.symlink_metadata().ok()?.is_file() {
+                return None;
+            }
+            let record: Self = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+            (record.writer?.id == assignment).then_some(record.branch)
+        })
+    }
+
     fn load(tree: &Worktree, admin: &Path) -> Result<Option<Self>> {
         let path = admin.join(RECORD_FILE);
         if tree.primary || !path.try_exists()? {
@@ -425,7 +442,13 @@ impl Workspaces {
     }
 
     fn assigned(&self, assignment: &str) -> Result<(Worktree, PathBuf, Record)> {
-        for tree in self.repo.worktrees()? {
+        let mut trees = self.repo.worktrees()?;
+        if trees.len() > 2
+            && let Some(branch) = Record::branch_hint(&self.repo, assignment)
+        {
+            trees.sort_by_key(|tree| tree.branch.as_ref() != Some(&branch));
+        }
+        for tree in trees {
             if tree.primary {
                 continue;
             }
