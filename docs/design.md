@@ -31,9 +31,9 @@ never gives Infinite Forest ownership of a worktree.
 The standalone Rust CLI, `inforest`, and its local MCP adapter share the same
 operations. Keep this workflow usable offline.
 
-Inventory, storage and SSH queries use up to four workers per request. Return
-rows in Git order and remote hosts in alias order, regardless of which finishes
-first. Assignment changes still take the repository lock.
+Inventory, storage, pool checks and SSH queries use up to four workers per
+request. Return rows in Git order and remote hosts in alias order, regardless
+of which finishes first. Assignment changes still take the repository lock.
 
 ## Prewarmed worktrees
 
