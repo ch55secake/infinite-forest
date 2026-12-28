@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::git::Repository;
 use crate::parallel;
 
+mod discovery;
 mod registry;
+pub use discovery::{Fleet, Scan, ScanArgs};
 pub use registry::HostCommand;
 
 #[derive(Args, Default, Deserialize, schemars::JsonSchema)]
@@ -79,14 +81,11 @@ impl Remote {
         args: &[&str],
         input: Option<fs::File>,
     ) -> Result<T> {
-        check_alias(host)?;
         ensure!(
             self.repository.is_absolute(),
             "remote repository must be absolute"
         );
         let mut parts = vec![
-            "inforest",
-            "--json",
             "-C",
             self.repository.to_str().context("invalid remote path")?,
         ];
@@ -95,27 +94,38 @@ impl Remote {
             parts.extend(["--root", root.to_str().context("invalid remote root")?]);
         }
         parts.extend(args);
-        let command = parts.into_iter().map(quote).collect::<Vec<_>>().join(" ");
-        let result = Command::new("ssh")
-            .args([
-                "-T",
-                "-oBatchMode=yes",
-                "-oConnectTimeout=10",
-                "-oServerAliveInterval=15",
-                "-oServerAliveCountMax=2",
-                "--",
-                host,
-            ])
-            .arg(command)
-            .stdin(input.map(Stdio::from).unwrap_or_else(Stdio::null))
-            .output()?;
-        ensure!(
-            result.status.success(),
-            "ssh {host}: {}",
-            String::from_utf8_lossy(&result.stderr).trim()
-        );
-        serde_json::from_slice(&result.stdout).context("invalid remote inforest response")
+        ssh(host, &parts, input)
     }
+}
+
+fn ssh<T: DeserializeOwned>(host: &str, args: &[&str], input: Option<fs::File>) -> Result<T> {
+    check_alias(host)?;
+    let command = ["inforest", "--json"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .map(quote)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let result = Command::new("ssh")
+        .args([
+            "-T",
+            "-oBatchMode=yes",
+            "-oConnectTimeout=10",
+            "-oServerAliveInterval=15",
+            "-oServerAliveCountMax=2",
+            "--",
+            host,
+        ])
+        .arg(command)
+        .stdin(input.map(Stdio::from).unwrap_or_else(Stdio::null))
+        .output()?;
+    ensure!(
+        result.status.success(),
+        "ssh {host} ({}): {}",
+        result.status,
+        String::from_utf8_lossy(&result.stderr).trim()
+    );
+    serde_json::from_slice(&result.stdout).context("invalid remote inforest response")
 }
 
 #[derive(Serialize)]
@@ -132,24 +142,27 @@ pub struct Host<T> {
     error: Option<String>,
 }
 
+impl<T> Host<T> {
+    fn new(host: String, result: Result<T>) -> Self {
+        let (data, error) = match result {
+            Ok(data) => (Some(data), None),
+            Err(e) => (None, Some(format!("{e:#}"))),
+        };
+        Self { host, data, error }
+    }
+}
+
 impl<T: DeserializeOwned + Send> Scope<T> {
     pub fn collect(repo: &Repository, all_hosts: bool, local: T, args: &[&str]) -> Result<Self> {
         if !all_hosts {
             return Ok(Self::Local(local));
         }
-        let mut hosts = vec![Host {
-            host: "local".into(),
-            data: Some(local),
-            error: None,
-        }];
+        let mut hosts = vec![Host::new("local".into(), Ok(local))];
         hosts.extend(parallel::map(
             Config::load(repo)?.hosts,
             |(host, remote)| {
-                let (data, error) = match remote.call(&host, args, None) {
-                    Ok(data) => (Some(data), None),
-                    Err(e) => (None, Some(format!("{e:#}"))),
-                };
-                Host { host, data, error }
+                let result = remote.call(&host, args, None);
+                Host::new(host, result)
             },
         ));
         Ok(Self::Fleet { hosts })

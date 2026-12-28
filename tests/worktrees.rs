@@ -12,6 +12,8 @@ use tempfile::TempDir;
 mod codex;
 #[path = "worktrees/features.rs"]
 mod features;
+#[path = "worktrees/fleet.rs"]
+mod fleet;
 #[path = "worktrees/pool.rs"]
 mod pool;
 #[path = "worktrees/sessions.rs"]
@@ -93,7 +95,11 @@ impl Repo {
 
     fn cli(&self, dir: &Path) -> Command {
         let mut cmd = command(env!("CARGO_BIN_EXE_inforest"));
-        cmd.arg("-C").arg(dir).arg("--root").arg(&self.root);
+        cmd.env("HOME", self.main.parent().unwrap())
+            .arg("-C")
+            .arg(dir)
+            .arg("--root")
+            .arg(&self.root);
         cmd
     }
 
@@ -738,6 +744,7 @@ fn mcp(repo: &Repo) -> (std::process::Child, impl FnMut(u32, &str, Value) -> Val
     let tools = rpc(Some(2), "tools/list", json!({}));
     for name in [
         "inspect",
+        "fleet",
         "prewarm",
         "acquire",
         "expand",

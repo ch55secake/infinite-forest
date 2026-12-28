@@ -102,7 +102,14 @@ The package managers own their download stores; Nova owns its replicas.
 
 ## Host operations
 
-Read host aliases from the common Git directory, never from branch content.
+Read SSH aliases from the user's registry or the common Git directory, never
+from branch content. For fleet inventory, send one nonrecursive request per
+alias. Find candidates under project roots, then deduplicate them by their
+canonical common Git directory **on that machine**. Use Git's registrations
+and the same checkout and assignment checks as `list`. Keep duplicate clones
+distinct even when their origins match. Omit credentials and local filesystem
+remotes from the origin label.
+
 Run each inventory on its owning host using noninteractive SSH. Keep remote
 errors local to that host. Budgets use allocated bytes and filesystem free
 space. A preview uses the storage scan directly. Check live assignment records

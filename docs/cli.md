@@ -192,10 +192,22 @@ Use `inforest storage --refresh` to replace the estimates. Plain scans bypass th
 
 ## SSH hosts
 
-Register an SSH alias once on the machine you work from:
+Run `inforest fleet` from any directory to find worktrees across projects.
+For a second machine, put the same `inforest` version on its noninteractive
+`PATH` and register an SSH alias once on the machine you work from:
 
 ```sh
 inforest host add aegis
+inforest fleet
+inforest fleet --local
+```
+
+Each machine checks `~/Projects`, its immediate children and one level of
+groups such as `~/Projects/team/app`. Discovery skips hidden directories
+and symlinks, stops at Git repositories and includes linked worktrees
+wherever Git registered them. To change where it looks:
+
+```sh
 inforest host add local --projects "$HOME/Code" --projects "$HOME/Projects"
 inforest host list
 inforest host remove aegis
@@ -206,12 +218,16 @@ one alias. Use absolute paths on the target machine, or omit `--projects`
 to use that machine's defaults (`~/Projects` unless configured). `local`
 is always included. Removing its override restores the default.
 
+`fleet` groups results by host and primary checkout. A missing registration,
+unreadable repository or offline host is reported separately. Only a live
+assignment shows a session. The scan never fetches, reserves a branch or
+follows a remote machine's SSH aliases.
+
 ### Repository settings
 
 Put `infinite-forest-hosts.json` in the directory printed
-by `git rev-parse --path-format=absolute --git-common-dir`. Use SSH aliases,
-absolute remote paths and the same `inforest` version on each host's
-noninteractive `PATH`.
+by `git rev-parse --path-format=absolute --git-common-dir`. Use SSH aliases
+and absolute remote paths.
 
 ```json
 {

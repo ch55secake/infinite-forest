@@ -48,6 +48,10 @@ enum Command {
     /// Manage the local registry of project roots and SSH aliases.
     #[command(subcommand)]
     Host(fleet::HostCommand),
+    /// Find Git worktrees across registered project roots and SSH hosts.
+    Fleet(fleet::Fleet),
+    #[command(hide = true)]
+    Scan(fleet::ScanArgs),
     /// List all Git worktrees, including ones created by other tools.
     List(fleet::List),
     /// Show local assignment counts, mean checkout times and cache hits.
@@ -178,7 +182,80 @@ fn print_volume(id: u64, volume: Volume) {
     }
 }
 
+fn print_worktrees(entries: Vec<workspace::Entry>) {
+    for item in entries {
+        let tree = item.tree;
+        let mut flags = Vec::new();
+        if tree.primary {
+            flags.push("primary");
+        } else if item.pooled {
+            flags.push("pooled");
+        } else if item.managed {
+            flags.push(item.session.as_deref().unwrap_or("available"));
+        } else {
+            flags.push("external");
+        }
+        if tree.locked {
+            flags.push("locked");
+        }
+        if tree.missing {
+            flags.push("missing");
+        }
+        if tree.prunable {
+            flags.push("prunable");
+        }
+        let sparse;
+        if let Some(checkout) = &item.checkout
+            && !matches!(checkout, Checkout::Full)
+        {
+            sparse = selection(checkout);
+            flags.push(&sparse);
+        }
+        let branch =
+            tree.branch
+                .as_deref()
+                .unwrap_or(if tree.bare { "(bare)" } else { "(detached)" });
+        println!("{branch}\t{}\t{}", flags.join(", "), tree.path.display());
+    }
+}
+
+fn print_scan(scan: fleet::Scan) {
+    for project in scan.repositories {
+        let origin = project.origin.as_deref().unwrap_or("(no network origin)");
+        println!("  {origin}\t{}", project.repository.display());
+        print_worktrees(project.worktrees);
+        for problem in project.unavailable {
+            println!(
+                "  Unavailable: {}\t{}\t{}",
+                problem.branch.as_deref().unwrap_or("-"),
+                problem.path.display(),
+                problem.error
+            );
+        }
+    }
+    for problem in scan.unavailable {
+        println!(
+            "  Unavailable: {}\t{}",
+            problem.path.display(),
+            problem.error
+        );
+    }
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
+    if let Command::Fleet(request) = cli.command {
+        let report = request.inspect()?;
+        if cli.json {
+            println!("{}", serde_json::to_string(&report)?);
+        } else {
+            report.print(print_scan);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::Scan(request) = cli.command {
+        println!("{}", serde_json::to_string(&request.run()?)?);
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Command::Host(request) = cli.command {
         request.run(cli.json)?;
         return Ok(ExitCode::SUCCESS);
@@ -204,7 +281,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     let workspaces = Workspaces::open(&cli.directory, cli.root)?;
     match cli.command {
-        Command::Setup(_) | Command::CodexHook | Command::Host(_) | Command::Cache => {
+        Command::Setup(_)
+        | Command::CodexHook
+        | Command::Host(_)
+        | Command::Fleet(_)
+        | Command::Scan(_)
+        | Command::Cache => {
             unreachable!()
         }
         Command::Stats => {
@@ -282,43 +364,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if cli.json {
                 println!("{}", serde_json::to_string(&entries)?);
             } else {
-                entries.print(|entries| {
-                    for item in entries.worktrees {
-                        let tree = item.tree;
-                        let mut flags = Vec::new();
-                        if tree.primary {
-                            flags.push("primary");
-                        } else if item.pooled {
-                            flags.push("pooled");
-                        } else if item.managed {
-                            flags.push(item.session.as_deref().unwrap_or("available"));
-                        } else {
-                            flags.push("external");
-                        }
-                        if tree.locked {
-                            flags.push("locked");
-                        }
-                        if tree.missing {
-                            flags.push("missing");
-                        }
-                        if tree.prunable {
-                            flags.push("prunable");
-                        }
-                        let sparse;
-                        if let Some(checkout) = &item.checkout
-                            && !matches!(checkout, Checkout::Full)
-                        {
-                            sparse = selection(checkout);
-                            flags.push(&sparse);
-                        }
-                        let branch = tree.branch.as_deref().unwrap_or(if tree.bare {
-                            "(bare)"
-                        } else {
-                            "(detached)"
-                        });
-                        println!("{branch}\t{}\t{}", flags.join(", "), tree.path.display());
-                    }
-                });
+                entries.print(|entries| print_worktrees(entries.worktrees));
             }
         }
         Command::Storage(request) => {

@@ -40,10 +40,14 @@ pub(super) struct Registration {
     pub projects: Vec<PathBuf>,
 }
 
-fn file() -> Result<PathBuf> {
+fn home() -> Result<PathBuf> {
     let home = PathBuf::from(env::var_os("HOME").context("set HOME to locate the host registry")?);
     ensure!(home.is_absolute(), "HOME must be absolute");
-    Ok(home.join(".forest/hosts.json"))
+    Ok(home)
+}
+
+fn file() -> Result<PathBuf> {
+    Ok(home()?.join(".forest/hosts.json"))
 }
 
 fn validate(host: &str, projects: &[PathBuf]) -> Result<()> {
@@ -60,6 +64,15 @@ fn validate(host: &str, projects: &[PathBuf]) -> Result<()> {
 }
 
 impl Registry {
+    pub fn local_projects(&self) -> Result<Vec<PathBuf>> {
+        if let Some(local) = self.hosts.get("local")
+            && !local.projects.is_empty()
+        {
+            return Ok(local.projects.clone());
+        }
+        Ok(vec![home()?.join("Projects")])
+    }
+
     pub fn load() -> Result<Self> {
         let path = file()?;
         let config: Self = match fs::read(&path) {
