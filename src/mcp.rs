@@ -92,7 +92,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Top up the pool of full, detached worktrees for future assignments at a commit. Defaults to two at HEAD."
+        description = "Top up full detached worktrees at a commit. Defaults to two at HEAD. Set adaptive to size by local demand and preview to plan without changes."
     )]
     async fn prewarm(
         &self,

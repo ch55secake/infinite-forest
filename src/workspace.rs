@@ -307,7 +307,7 @@ impl Workspaces {
         review::review(&self.repo, request)
     }
 
-    fn root(&self, trees: &[Worktree]) -> Result<PathBuf> {
+    fn root(&self, trees: &[Worktree], create: bool) -> Result<PathBuf> {
         let root = match &self.root {
             Some(root) => std::path::absolute(root)?,
             None => PathBuf::from(env::var_os("HOME").context("set HOME or pass --root")?)
@@ -321,7 +321,11 @@ impl Workspaces {
             Ok(())
         };
         outside(&root)?;
-        fs::create_dir_all(&root)?;
+        if create {
+            fs::create_dir_all(&root)?;
+        } else if !root.try_exists()? {
+            return Ok(root);
+        }
         let root = root.canonicalize()?;
         outside(&root)?;
         Ok(root)
@@ -404,6 +408,7 @@ impl Workspaces {
         let trees = self.repo.worktrees()?;
         let existing = Self::existing(&trees, &branch)?;
         let created = existing.is_none();
+        let pool_eligible = incoming.is_none() && sparse.is_none() && !no_copy_on_write;
         let mut prewarmed = false;
         let new_tree;
         let mut cloned = git::Cloned::default();
@@ -423,12 +428,8 @@ impl Workspaces {
             (tree, admin, record)
         } else {
             let target = self.repo.target(Some(&branch), base.as_deref())?;
-            let root = self.root(&trees)?;
-            if incoming.is_none()
-                && sparse.is_none()
-                && !no_copy_on_write
-                && let Some(tree) = self.take_prewarmed(&trees, &root, &target)?
-            {
+            let root = self.root(&trees, true)?;
+            if pool_eligible && let Some(tree) = self.take_prewarmed(&trees, &root, &target)? {
                 new_tree = tree;
                 prewarmed = true;
             } else {
@@ -512,6 +513,9 @@ impl Workspaces {
         if new_assignment {
             // A metrics failure must never hide an already committed assignment.
             let _ = self.observe(client, &claim, start.elapsed());
+            if created && pool_eligible && matches!(claim.checkout, Checkout::Full) {
+                let _ = pool::demand::record(&self.repo, &claim);
+            }
         }
         Ok(claim)
     }

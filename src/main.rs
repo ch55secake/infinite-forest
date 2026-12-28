@@ -393,6 +393,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     if cli.json {
                         println!("{}", serde_json::to_string(&pool)?);
                     } else {
+                        if let Some(demand) = &pool.adaptive {
+                            println!(
+                                "Target {} of {} · {} starts in 30 min ({} hits) · {} in 2 min",
+                                pool.requested,
+                                demand.limit,
+                                demand.recent,
+                                demand.hits,
+                                demand.burst
+                            );
+                        }
+                        if let Some(planned) = pool.planned {
+                            println!("Would create {planned} checkouts.");
+                        }
                         println!(
                             "{} ready at {} ({} new)",
                             pool.ready.len(),
@@ -405,7 +418,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         for path in &pool.unavailable {
                             eprintln!("Skipped: {}", path.display());
                         }
-                        if pool.ready.len() < pool.requested {
+                        if pool.ready.len() + pool.planned.unwrap_or(0) < pool.requested {
                             eprintln!("Pool below target. Slots may have been claimed or skipped.");
                         }
                     }
