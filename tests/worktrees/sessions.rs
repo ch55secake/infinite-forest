@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn stats_count_new_writers_once_and_never_store_session_details() {
+    let repo = Repo::new();
+    assert_eq!(repo.run(&["stats"]), json!({}));
+    repo.run(&["prewarm", "--count", "1"]);
+    let args = [
+        "acquire",
+        "private-branch",
+        "--session",
+        "opencode:private-id",
+    ];
+    let claim = repo.run(&args);
+    repo.run(&args);
+    repo.reject(&["acquire", "private-branch", "--session", "competitor"]);
+    repo.run(&["release", claim["assignment"].as_str().unwrap()]);
+    success(
+        repo.cli(&repo.main)
+            .args(["run", "private-branch", "--", "true"])
+            .output()
+            .unwrap(),
+    );
+    let stats = repo.run(&["stats"]);
+    assert_eq!(stats["opencode"]["assignments"], 1);
+    assert_eq!(stats["opencode"]["prewarmed"], 1);
+    assert_eq!(stats["opencode"]["reused"], 0);
+    assert!(stats["opencode"]["checkout_us"].as_u64().unwrap() > 0);
+    assert_eq!(stats["run"]["reused"], 1);
+    assert!(!stats.to_string().contains("private"));
+    let file = repo.main.join(".git/infinite-forest-stats-v1.json");
+    fs::write(&file, "broken").unwrap();
+    let next = repo.run(ACQUIRE);
+    repo.run(&["release", next["assignment"].as_str().unwrap()]);
+    assert_eq!(fs::read(&file).unwrap(), b"broken");
+    repo.reject(&["stats"]);
+}
+
+#[test]
 fn run_passes_arguments_and_exit_status_and_keeps_local_edits() {
     let repo = Repo::new();
     let pool = repo.run(&["prewarm", "--count", "1"]);

@@ -2,6 +2,7 @@ use std::{
     env, fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -23,9 +24,11 @@ use crate::{
 pub(crate) mod codex;
 mod pool;
 mod run;
+mod stats;
 mod transfer;
 pub use pool::Prewarm;
 pub use run::Run;
+pub use stats::Client;
 pub use transfer::Move;
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
@@ -327,9 +330,9 @@ impl Workspaces {
         ))
     }
 
-    pub fn acquire(&self, request: Acquire) -> Result<Acquired> {
+    pub fn acquire(&self, request: Acquire, client: Client) -> Result<Acquired> {
         let _lock = self.repo.lock()?;
-        self.acquire_locked(request, None)
+        self.acquire_locked(request, None, client)
     }
 
     fn existing<'a>(trees: &'a [Worktree], branch: &str) -> Result<Option<&'a Worktree>> {
@@ -366,7 +369,10 @@ impl Workspaces {
         &self,
         request: Acquire,
         incoming: Option<&transfer::Transfer>,
+        client: Client,
     ) -> Result<Acquired> {
+        let start = Instant::now();
+        let client = client.for_session(&request.session);
         let Acquire {
             branch,
             session,
@@ -449,6 +455,7 @@ impl Workspaces {
                 "checkout excludes requested directories; acquire without --sparse, then expand"
             );
         }
+        let new_assignment = record.writer.is_none();
         let assignment = if let Some(writer) = record.writer.as_ref() {
             ensure!(
                 writer.session == session,
@@ -476,7 +483,7 @@ impl Workspaces {
             id
         };
         let warm = (warm && created).then(|| cache::warm(&self.repo, &tree.path, &head));
-        Ok(Acquired {
+        let claim = Acquired {
             path: tree.path.clone(),
             branch,
             head,
@@ -486,7 +493,12 @@ impl Workspaces {
             checkout,
             cloned,
             warm,
-        })
+        };
+        if new_assignment {
+            // A metrics failure must never hide an already committed assignment.
+            let _ = self.observe(client, &claim, start.elapsed());
+        }
+        Ok(claim)
     }
 
     fn assigned(&self, assignment: &str) -> Result<(Worktree, PathBuf, Record)> {

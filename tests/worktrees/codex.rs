@@ -90,6 +90,7 @@ fn start_only_reserves_idle_managed_checkouts_and_end_checks_the_saved_id() {
     let token = repo.run(&recover);
     start(path);
     assert_eq!(repo.run(&recover), token);
+    assert_eq!(repo.run(&["stats"])["codex"]["assignments"], 1);
     repo.run(&["release", token["assignment"].as_str().unwrap()]);
     let next = repo.run(&["acquire", "feature/test", "--session", "codex:one"]);
     hook(&repo, json!({"hook_event_name":"SessionEnd"}));

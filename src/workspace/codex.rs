@@ -143,6 +143,7 @@ fn start(path: PathBuf, session: &str, dir: &Path) -> Result<Value> {
                 warm: false,
             },
             None,
+            super::Client::Codex,
         )?;
         let receipt = Receipt {
             path: claim.path,

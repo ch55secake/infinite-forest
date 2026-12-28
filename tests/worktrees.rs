@@ -813,6 +813,7 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
     );
     assert_eq!(released["structuredContent"]["branch"], "feature/test");
     let next = call(7, "acquire", args);
+    assert_eq!(repo.run(&["stats"])["mcp"]["assignments"], 2);
     let expanded = call(
         8,
         "expand",

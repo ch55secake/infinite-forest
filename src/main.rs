@@ -44,6 +44,8 @@ enum Command {
     CodexHook,
     /// List all Git worktrees, including ones created by other tools.
     List(fleet::List),
+    /// Show local assignment counts, mean checkout times and cache hits.
+    Stats,
     /// Measure working files and build output without changing any checkout.
     Storage(Storage),
     /// Preview storage pressure and idle Cargo cache candidates.
@@ -189,6 +191,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let workspaces = Workspaces::open(&cli.directory, cli.root)?;
     match cli.command {
         Command::CodexHook | Command::Cache => unreachable!(),
+        Command::Stats => {
+            let stats = workspaces.stats()?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&stats)?);
+            } else if stats.is_empty() {
+                println!("No assignments recorded yet.");
+            } else {
+                println!("client\tassignments\tmean ms\tpooled\treused\tcloned\tcargo hits");
+                for (client, row) in stats {
+                    let mean = row.checkout_us as f64 / row.assignments.max(1) as f64 / 1000.0;
+                    println!(
+                        "{client:?}\t{}\t{mean:.1}\t{}\t{}\t{}\t{}",
+                        row.assignments, row.prewarmed, row.reused, row.cloned, row.cargo_hits
+                    );
+                }
+            }
+        }
         Command::Run(request) => {
             anyhow::ensure!(
                 !cli.json,
@@ -328,7 +347,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
         Command::Acquire(request) => {
-            let claim = workspaces.acquire(request)?;
+            let claim = workspaces.acquire(request, workspace::Client::Cli)?;
             if cli.json {
                 println!("{}", serde_json::to_string(&claim)?);
             } else {
