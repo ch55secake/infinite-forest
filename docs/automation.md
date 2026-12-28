@@ -109,6 +109,12 @@ operation exits nonzero and writes `{"error":"…"}` to stderr.
 `branch` is the short local name or `null`. An unavailable checkout has
 `checkout: null`. Pool members include `pooled: true`.
 
+`fleet` returns `hosts` in local-first order. Each has `host`, `data` and
+`error`. A successful `data` contains `repositories` and `unavailable`
+paths. Each repository reports its primary `repository` path, normalized
+network `origin` (or `null`), live `worktrees` and `unavailable` registrations.
+Always keep the host with a path. A remote path is for that machine only.
+
 `prewarm` returns `head`, `requested`, `created` and the `ready` and
 `unavailable` paths. `release` returns `path` and `branch`.
 
@@ -143,6 +149,7 @@ base without claiming an idle branch. Tool failures set
 
 | Tool | Example arguments |
 | --- | --- |
+| `fleet` | `{"local":true}` |
 | `prewarm` | `{"count":2,"base":"origin/main"}` |
 | `acquire` | `{"branch":"docs/setup","session":"agent-43","sparse":["docs"]}` |
 | `expand` | `{"assignment":"<saved ID>","directories":["src","tests"]}` |

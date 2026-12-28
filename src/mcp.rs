@@ -64,6 +64,13 @@ impl Server {
         respond(move || repo.inspect(request)).await
     }
 
+    #[tool(
+        description = "Find live Git worktrees across registered project roots and SSH hosts. Set local to true to skip SSH. Discovery never assigns a checkout."
+    )]
+    async fn fleet(&self, Parameters(request): Parameters<crate::fleet::Fleet>) -> CallToolResult {
+        respond(move || request.inspect()).await
+    }
+
     #[tool(description = "Read a committed file, list a tree or show a diff without a checkout.")]
     async fn review(&self, Parameters(request): Parameters<Review>) -> CallToolResult {
         let repo = self.0.clone();

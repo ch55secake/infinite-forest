@@ -112,6 +112,26 @@ pub struct Entry {
     pub checkout: Option<Checkout>,
 }
 
+impl Entry {
+    pub(crate) fn inspect(repo: &Repository, tree: Worktree) -> Result<Self> {
+        let (record, pooled, checkout) = match repo.verify(&tree) {
+            Ok(admin) => (
+                Record::load(&tree, &admin)?,
+                pool::registered(&tree, &admin),
+                git::checkout(&tree.path).ok(),
+            ),
+            Err(_) => (None, false, None),
+        };
+        Ok(Self {
+            tree,
+            managed: record.is_some() || pooled,
+            pooled,
+            session: record.and_then(|r| r.writer.map(|w| w.session)),
+            checkout,
+        })
+    }
+}
+
 #[derive(Serialize)]
 pub struct Acquired {
     pub path: PathBuf,
@@ -227,21 +247,7 @@ impl Workspaces {
 
     fn inventory(&self) -> Result<Inventory> {
         let entries = parallel::map(self.repo.worktrees()?, |tree| {
-            let (record, pooled, checkout) = match self.repo.verify(&tree) {
-                Ok(admin) => (
-                    Record::load(&tree, &admin)?,
-                    pool::registered(&tree, &admin),
-                    git::checkout(&tree.path).ok(),
-                ),
-                Err(_) => (None, false, None),
-            };
-            Ok(Entry {
-                tree,
-                managed: record.is_some() || pooled,
-                pooled,
-                session: record.and_then(|r| r.writer.map(|w| w.session)),
-                checkout,
-            })
+            Entry::inspect(&self.repo, tree)
         });
         Ok(Inventory {
             worktrees: entries.into_iter().collect::<Result<_>>()?,
