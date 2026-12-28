@@ -96,7 +96,7 @@ fn stop(reason: &str) -> Value {
 
 fn start(path: PathBuf, session: &str, dir: &Path) -> Result<Value> {
     let instructions = context(&format!(
-        "For isolated work, call inforest's MCP acquire tool with session {session}. Use the returned path for every operation."
+        "For isolated work, use the inforest skill and call MCP acquire with session {session}. Use the returned path for every operation."
     ));
     if !path.join(".git").is_file() {
         return Ok(instructions);

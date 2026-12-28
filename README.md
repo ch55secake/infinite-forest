@@ -50,6 +50,6 @@ and edits.** To recover the release command, repeat the same `acquire` request.
 | [Measure disk usage](docs/cli.md#disk-usage) | `inforest storage` |
 | [List worktrees across machines](docs/cli.md#ssh-hosts) | `inforest list --all-hosts` |
 | [Use JSON in scripts](docs/automation.md#shell-scripts) | `inforest --json list` |
-| [Connect a coding agent](docs/automation.md#mcp-over-stdio) | `inforest mcp` |
+| [Connect OpenCode, Codex or another agent](docs/automation.md) | `inforest mcp` |
 
 [CLI guide](docs/cli.md) · [Scripts and agents](docs/automation.md) · [How it works](docs/design.md)
