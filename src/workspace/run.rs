@@ -85,6 +85,7 @@ impl Workspaces {
                     sparse: None,
                 },
                 None,
+                super::Client::Run,
             )?;
             let admin = self.repo.admin(&claim.path)?;
             (claim.path, claim.assignment, session, admin)

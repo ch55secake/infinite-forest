@@ -107,7 +107,7 @@ impl Server {
     )]
     async fn acquire(&self, Parameters(request): Parameters<Acquire>) -> CallToolResult {
         let repo = self.0.clone();
-        respond(move || repo.acquire(request)).await
+        respond(move || repo.acquire(request, crate::workspace::Client::Mcp)).await
     }
 
     #[tool(

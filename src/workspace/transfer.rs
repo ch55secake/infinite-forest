@@ -289,6 +289,7 @@ impl Workspaces {
                 warm: false,
             },
             Some(&transfer),
+            super::Client::Handoff,
         )?;
         Ok(Receipt {
             path: acquired.path,

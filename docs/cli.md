@@ -64,6 +64,20 @@ An unsuccessful launch preserves a supplied assignment. A live run blocks
 release, handoff and a second launch; a surviving child inherits the lock
 unless it closes extra file descriptors.
 
+## Local usage
+
+`inforest stats` shows successful new assignments, mean checkout time,
+pool hits, idle checkout reuse, copy-on-write hits and Cargo cache hits.
+`--json` returns per-client counts and cumulative `checkout_us`. Timing
+starts after the assignment lock is acquired and includes cache warming.
+Retries, recovery and failed requests don't count. CLI and MCP sessions
+prefixed `opencode:` or `codex:` are grouped by adapter. `run` and incoming
+handoffs are separate categories.
+
+The counters are local to each repository, in `infinite-forest-stats-v1.json`
+under the common Git directory. They contain no session IDs, commands, paths
+or branch names. Delete that file between assignments to reset the totals.
+
 ## Sparse checkouts
 
 ```sh
