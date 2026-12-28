@@ -222,6 +222,9 @@ fn print_worktrees(entries: Vec<workspace::Entry>) {
 }
 
 fn print_scan(scan: fleet::Scan) {
+    if scan.repositories.is_empty() && scan.unavailable.is_empty() {
+        println!("  No matching repositories.");
+    }
     for project in scan.repositories {
         let origin = project.origin.as_deref().unwrap_or("(no network origin)");
         println!("  {origin}\t{}", project.repository.display());
@@ -246,7 +249,7 @@ fn print_scan(scan: fleet::Scan) {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     if let Command::Fleet(request) = cli.command {
-        let report = request.inspect()?;
+        let report = request.inspect(&cli.directory)?;
         if cli.json {
             println!("{}", serde_json::to_string(&report)?);
         } else {

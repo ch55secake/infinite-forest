@@ -35,6 +35,10 @@ or bypass a conflict with a raw Git worktree.
 
 ## Resume and finish
 
+To find related checkouts across projects or registered SSH hosts, use
+`inforest --json fleet --session <id>` or search by `--branch` or `--pr`.
+Keep the host with each path. A match is a lead, not permission to edit.
+
 When reconnecting, verify the original branch and session with `recover`
 if available. On older versions, check that the original writer is still
 listed, then repeat the exact acquisition request. Stop if ownership changed.

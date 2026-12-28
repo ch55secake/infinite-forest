@@ -223,19 +223,37 @@ unreadable repository or offline host is reported separately. Only a live
 assignment shows a session. The scan never fetches, reserves a branch or
 follows a remote machine's SSH aliases.
 
+### Find a task
+
+```sh
+inforest fleet --branch fix/login
+inforest fleet --session alex-login
+inforest fleet --pr https://github.com/owner/app/pull/42
+```
+
+`--branch` matches an exact branch across projects. Use `--session` to
+find one writer's active assignments, even across different branches and
+repositories. It can narrow a branch or PR search. Missing registrations
+can still match a branch, but never establish an active session.
+
+`--pr` uses an authenticated GitHub CLI (`gh`) on the calling machine to
+look up the PR's head repository and branch. It also accepts `owner/app#42`
+or just `42` from a checkout of the base repository. A match can have local
+commits. Check `head` in the JSON output for the checked-out revision.
+
 ### Repository settings
 
 From a Git checkout, `list --all-hosts`, `storage --all-hosts` and
 `optimize --preview --all-hosts` look for one clone per registered SSH host.
-The network origin and first-parent root commit of the primary `HEAD` must match. SSH
-and HTTPS URLs for the same GitHub repository match even if the paths,
-branches or tips differ.
+The network origin and first-parent root commit of the primary `HEAD` must
+match. SSH and HTTPS URLs for the same GitHub repository match even if the
+paths, branches or tips differ.
 
 For multiple clones, local-only origins, shallow history, or a handoff, pin
 a destination. A mapping overrides discovery for that alias and works
-without a global registration. Put `infinite-forest-hosts.json` in the directory printed
-by `git rev-parse --path-format=absolute --git-common-dir`. Use SSH aliases
-and absolute remote paths.
+without a global registration. Put `infinite-forest-hosts.json` in the
+directory printed by `git rev-parse --path-format=absolute --git-common-dir`.
+Use SSH aliases and absolute remote paths.
 
 ```json
 {

@@ -150,6 +150,8 @@ base without claiming an idle branch. Tool failures set
 | Tool | Example arguments |
 | --- | --- |
 | `fleet` | `{"local":true}` |
+| `fleet` | `{"branch":"fix/login","session":"agent-42"}` |
+| `fleet` | `{"pr":"owner/app#42"}` |
 | `prewarm` | `{"count":2,"base":"origin/main"}` |
 | `acquire` | `{"branch":"docs/setup","session":"agent-43","sparse":["docs"]}` |
 | `expand` | `{"assignment":"<saved ID>","directories":["src","tests"]}` |
@@ -163,6 +165,11 @@ For `acquire`, use `"sparse":[]` for root files only or omit `sparse` for
 Git's default. It also accepts `base`, `warm` and `no_copy_on_write`.
 To expand fully, replace `directories` with `"all":true`. For a diff,
 pass `base` instead of `file` to `review`.
+
+`fleet` searches all registered hosts by default. Use `branch` or `pr`,
+and optionally `session`, to [find a task](cli.md#find-a-task). A result
+doesn't authorize edits. Use `recover` with the original session on the
+machine that owns the checkout.
 
 `inspect`, `storage` and `optimize` accept `"all_hosts":true`. Both storage
 tools accept `"incremental":true`; `storage` also accepts `"refresh":true`
