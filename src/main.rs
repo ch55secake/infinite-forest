@@ -70,6 +70,8 @@ enum Command {
     Move(workspace::Move),
     #[command(hide = true)]
     Receive,
+    #[command(hide = true)]
+    Refill { common: PathBuf, head: String },
     /// Prepare a small pool of full, detached worktrees for future assignments.
     Prewarm {
         #[command(flatten)]
@@ -77,6 +79,9 @@ enum Command {
         /// Stay in the foreground and refill the pool every five seconds.
         #[arg(long)]
         watch: bool,
+        /// Manage automatic local refills for this user on this machine.
+        #[arg(long, value_enum, conflicts_with_all = ["watch", "preview", "count", "base", "adaptive"])]
+        auto: Option<workspace::Automatic>,
     },
     /// Reserve a branch in an isolated worktree and print its location.
     Acquire(Acquire),
@@ -248,6 +253,13 @@ fn print_scan(scan: fleet::Scan) {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    if let Command::Prewarm {
+        auto: Some(action), ..
+    } = cli.command
+    {
+        action.configure(cli.json)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Command::Fleet(request) = cli.command {
         let report = request.inspect(&cli.directory)?;
         if cli.json {
@@ -385,7 +397,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 report.print(print_storage);
             }
         }
-        Command::Prewarm { request, watch } => {
+        Command::Refill { common, head } => workspaces.background_refill(&common, head)?,
+        Command::Prewarm { request, watch, .. } => {
             let mut last = None;
             loop {
                 let mut pool = workspaces.prewarm(&request)?;

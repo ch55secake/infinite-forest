@@ -1,6 +1,113 @@
 use super::*;
 
 #[test]
+fn automatic_refills_are_local_nonblocking_and_follow_the_resolved_base() {
+    use std::time::{Duration, Instant};
+    let repo = Repo::with_directories();
+    let home = repo.main.parent().unwrap();
+    let auto = |action: &str| {
+        let result = command(env!("CARGO_BIN_EXE_inforest"))
+            .env("HOME", home)
+            .current_dir(home)
+            .args(["--json", "prewarm", "--auto", action])
+            .output()
+            .unwrap();
+        serde_json::from_str::<Value>(&success(result)).unwrap()["enabled"].clone()
+    };
+    assert_eq!(auto("status"), false);
+    assert!(!home.join(".forest").exists());
+    let conflict = repo
+        .cli(&repo.main)
+        .args(["prewarm", "--auto", "on", "--preview"])
+        .output()
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(2));
+    assert_eq!(auto("status"), false);
+    assert_eq!(auto("on"), true);
+    fs::write(
+        repo.main.join(".git/infinite-forest-hosts.json"),
+        r#"{"min_free_gib":0}"#,
+    )
+    .unwrap();
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(repo.main.join(".git/infinite-forest-prewarm.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    // An acquisition must return its receipt even while another refiller
+    // holds the lock. A worker must not inherit the JSON output pipe.
+    let mut child = repo
+        .cli(&repo.main)
+        .args([
+            "--json",
+            "acquire",
+            "first",
+            "--base",
+            "HEAD~1",
+            "--session",
+            "a",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let mut output = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut output, &mut text).unwrap();
+        let _ = send.send(text);
+    });
+    let result = receive.recv_timeout(Duration::from_secs(15));
+    // An unrelated base must not lose its refill to the first waiter.
+    if result.is_ok() {
+        repo.run(ACQUIRE);
+    }
+    drop(lock);
+    reader.join().unwrap();
+    assert!(child.wait().unwrap().success());
+    let first: Value = serde_json::from_str(&result.unwrap()).unwrap();
+    let wait_for_slots = |base: &str, count: usize| {
+        let start = Instant::now();
+        loop {
+            let result = repo.run(&["prewarm", "--adaptive", "--base", base, "--preview"]);
+            if result["ready"].as_array().unwrap().len() == count {
+                return result;
+            }
+            assert!(start.elapsed() < Duration::from_secs(15), "{result}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let ready = wait_for_slots("HEAD~1", 1);
+    assert_eq!(ready["head"], first["head"]);
+    assert_ne!(wait_for_slots("HEAD", 1)["head"], first["head"]);
+    let (mut server, mut call) = mcp(&repo);
+    let hit = call(
+        3,
+        "acquire",
+        json!({"branch":"hit","session":"b","base":"HEAD~1"}),
+    );
+    assert_eq!(hit["structuredContent"]["path"], ready["ready"][0]);
+    let next = wait_for_slots("HEAD~1", 2);
+    assert_eq!(next["adaptive"]["hits"], 1);
+    assert_eq!(auto("off"), false);
+    let last = call(
+        4,
+        "acquire",
+        json!({"branch":"last","session":"c","base":"HEAD~1"}),
+    );
+    assert_eq!(last["structuredContent"]["prewarmed"], true);
+    drop(call);
+    assert!(server.wait().unwrap().success());
+    assert_eq!(wait_for_slots("HEAD~1", 1)["planned"], 1);
+    fs::write(home.join(".forest/prewarm.json"), "broken").unwrap();
+    let again = ["acquire", "another", "--session", "d"];
+    let kept = repo.run(&again);
+    assert_eq!(kept["assignment"], repo.run(&again)["assignment"]);
+    repo.reject(&["prewarm", "--auto", "on"]);
+}
+
+#[test]
 fn storage_pressure_pauses_adaptive_work_but_never_blocks_a_claim() {
     let repo = Repo::new();
     let config = repo.main.join(".git/infinite-forest-hosts.json");

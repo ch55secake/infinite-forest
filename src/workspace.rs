@@ -26,7 +26,7 @@ mod pool;
 mod run;
 mod stats;
 mod transfer;
-pub use pool::Prewarm;
+pub use pool::{Automatic, Prewarm};
 pub use run::Run;
 pub use stats::Client;
 pub use transfer::Move;
@@ -513,8 +513,12 @@ impl Workspaces {
         if new_assignment {
             // A metrics failure must never hide an already committed assignment.
             let _ = self.observe(client, &claim, start.elapsed());
-            if created && pool_eligible && matches!(claim.checkout, Checkout::Full) {
-                let _ = pool::demand::record(&self.repo, &claim);
+            if created
+                && pool_eligible
+                && matches!(claim.checkout, Checkout::Full)
+                && pool::demand::record(&self.repo, &claim).is_ok()
+            {
+                let _ = self.schedule_refill(&claim);
             }
         }
         Ok(claim)

@@ -14,7 +14,9 @@ use super::{RECORD_FILE, Workspaces};
 use crate::git::{Checkout, Target, Worktree, bytes, check_idle, checkout, git, output};
 use crate::{parallel, storage};
 
+mod automatic;
 pub(super) mod demand;
+pub use automatic::Automatic;
 use demand::Demand;
 
 const SLOT_FILE: &str = "infinite-forest-pool-v1.json";
@@ -313,13 +315,22 @@ impl Workspaces {
             pool.planned = Some(pool.additions());
             return Ok(pool);
         }
-        // Only refillers wait on this lock. Always take it before the
-        // assignment lock so queued watchers cannot block other clients.
+        let _refill = self.refill_lock()?;
+        self.refill(request)
+    }
+
+    // Always take this lock before the assignment lock so queued refillers
+    // cannot block writers.
+    fn refill_lock(&self) -> Result<fs::File> {
         let refill = fs::File::options()
             .create(true)
             .append(true)
             .open(self.repo.common().join("infinite-forest-prewarm.lock"))?;
         refill.lock()?;
+        Ok(refill)
+    }
+
+    fn refill(&self, request: &Prewarm) -> Result<Pool> {
         // Planning is advisory; refillers are serialized, and claims can
         // only reduce the available slots while this pass is running.
         let (target, root, mut pool) = self.plan_pool(request)?;
