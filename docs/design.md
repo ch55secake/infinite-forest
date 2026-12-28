@@ -61,6 +61,13 @@ branch reuse, sparse checkouts, transfers and requests that bypass sharing
 do not count. A missing history starts cold. A failed observation cannot
 invalidate a successful assignment.
 
+Before creating more slots, an adaptive refill can reuse a detached slot
+created by a previous adaptive refill at a now quiet commit. Recheck the
+marker, original revision, demand, index and files under the writer lock.
+Clear the marker's revision atomically before switching without the lock.
+Only publish the new commit after the same registration passes all checks
+again. An interrupted or modified slot remains registered but unavailable.
+
 ## Small checkouts
 
 For a sparse request, validate directories at the selected commit, register

@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs,
     io::ErrorKind,
     os::unix::fs::MetadataExt,
@@ -32,6 +33,8 @@ pub struct Demand {
     pub burst: usize,
     pub hits: usize,
     pub limit: usize,
+    #[serde(skip)]
+    active: HashSet<String>,
 }
 
 fn now() -> Result<u64> {
@@ -86,16 +89,24 @@ impl Demand {
         let root = root.metadata()?;
         let now = now()?;
         for s in recent(repo, now)? {
-            if s.device == root.dev() && s.inode == root.ino() && s.head == head {
+            if s.device != root.dev() || s.inode != root.ino() {
+                continue;
+            }
+            if s.head == head {
                 demand.recent += 1;
                 demand.burst += usize::from(now - s.at < BURST);
                 demand.hits += usize::from(s.hit);
             }
+            demand.active.insert(s.head);
         }
         Ok(demand)
     }
 
     pub fn target(&self) -> usize {
         self.burst.max(usize::from(self.recent > 0)).min(self.limit)
+    }
+
+    pub fn active(&self, head: &str) -> bool {
+        self.active.contains(head)
     }
 }

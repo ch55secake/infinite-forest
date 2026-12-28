@@ -118,7 +118,9 @@ Always keep the host with a path. A remote path is for that machine only.
 `prewarm` returns `head`, `requested`, `created` and the `ready` and
 `unavailable` paths. With `adaptive`, the result includes the `recent`
 starts, `hits`, two-minute `burst` and `limit`. `preview` adds the number
-of `planned` checkouts without creating any. `release` returns `path` and `branch`.
+of `planned` new checkouts and any `would_refresh` paths without changing
+them. A refill reports any switched slots in `refreshed`. `release` returns
+`path` and `branch`.
 
 ## MCP over stdio
 
