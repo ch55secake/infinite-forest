@@ -298,7 +298,7 @@ fn run(cli: Cli) -> Result<()> {
                             eprintln!("Skipped: {}", path.display());
                         }
                         if pool.ready.len() < pool.requested {
-                            eprintln!("Pool limit reached. Inspect skipped checkouts with Git.");
+                            eprintln!("Pool below target. Slots may have been claimed or skipped.");
                         }
                     }
                 }

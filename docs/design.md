@@ -43,7 +43,10 @@ each slot to its original path, device, inode and commit. Count unavailable
 slots toward the per-root limit. Refill on request or from a foreground
 watcher, never during acquisition.
 
-Use the same repository lock for top-up and assignment. Resolve the starting
+Serialize refillers separately. Build each detached checkout outside the
+assignment lock, then reacquire it to verify the registration and directory,
+recount live slots and publish the marker. A pass fills at most its initial
+shortfall, even if agents consume slots concurrently. Resolve the starting
 commit as for a new branch checkout. Require a matching detached, full,
 unlocked slot with no active Git operation, hidden index entries, submodules,
 local changes or ignored files. Switch branches with Git, recheck the

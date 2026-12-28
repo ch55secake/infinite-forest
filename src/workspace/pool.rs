@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Args;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,19 @@ struct Slot {
 }
 
 impl Slot {
+    // Pin the directory identity before Git or any checkout hook runs. The
+    // in-memory slot is invisible to acquire until we publish its marker.
+    fn reserve(path: PathBuf, head: &str) -> Result<Self> {
+        fs::create_dir(&path)?;
+        let meta = path.symlink_metadata()?;
+        Ok(Self {
+            path,
+            device: meta.dev(),
+            inode: meta.ino(),
+            head: head.to_owned(),
+        })
+    }
+
     fn matches(&self, tree: &Worktree) -> bool {
         self.path == tree.path
             && tree.path.symlink_metadata().is_ok_and(|meta| {
@@ -64,16 +77,9 @@ impl Slot {
         slot.matches(tree).then_some(slot)
     }
 
-    fn save(tree: &Worktree, admin: &Path, head: &str) -> Result<()> {
-        let meta = tree.path.symlink_metadata()?;
-        let slot = Self {
-            path: tree.path.clone(),
-            device: meta.dev(),
-            inode: meta.ino(),
-            head: head.to_owned(),
-        };
+    fn publish(&self, admin: &Path) -> Result<()> {
         let mut temp = NamedTempFile::new_in(admin)?;
-        serde_json::to_writer(&mut temp, &slot)?;
+        serde_json::to_writer(&mut temp, self)?;
         temp.persist_noclobber(admin.join(SLOT_FILE))?;
         Ok(())
     }
@@ -125,13 +131,37 @@ impl Workspaces {
         Some((admin, slot))
     }
 
+    fn inspect_pool(&self, trees: &[Worktree], root: &Path, pool: &mut Pool) {
+        let slots = parallel::map(trees, |tree| {
+            let (admin, slot) = self.slot(tree, root)?;
+            let usable = slot.head == pool.head && ready(tree, &admin, &pool.head).unwrap_or(false);
+            Some((slot.path, usable))
+        });
+        pool.ready.clear();
+        pool.unavailable.clear();
+        for (path, usable) in slots.into_iter().flatten() {
+            if usable {
+                pool.ready.push(path);
+            } else {
+                pool.unavailable.push(path);
+            }
+        }
+    }
+
     pub fn prewarm(&self, request: &Prewarm) -> Result<Pool> {
         let requested = request.count.unwrap_or(2);
         ensure!(
             (1..=LIMIT).contains(&requested),
             "choose a count from 1 to {LIMIT}"
         );
-        let _lock = self.repo.lock()?;
+        // Only refillers wait on this lock. Always take it before the
+        // assignment lock so queued watchers cannot block other clients.
+        let refill = fs::File::options()
+            .create(true)
+            .append(true)
+            .open(self.repo.common().join("infinite-forest-prewarm.lock"))?;
+        refill.lock()?;
+        let mut lock = self.repo.lock()?;
         let trees = self.repo.worktrees()?;
         ensure!(
             matches!(checkout(self.repo.directory())?, Checkout::Full),
@@ -146,37 +176,51 @@ impl Workspaces {
             ready: Vec::new(),
             unavailable: Vec::new(),
         };
-        let slots = parallel::map(trees, |tree| {
-            let (admin, slot) = self.slot(&tree, &root)?;
-            let usable =
-                slot.head == target.head && ready(&tree, &admin, &target.head).unwrap_or(false);
-            Some((tree.path, usable))
-        });
-        for (path, usable) in slots.into_iter().flatten() {
-            if usable {
-                pool.ready.push(path);
-            } else {
-                pool.unavailable.push(path);
-            }
-        }
-        while pool.ready.len() < requested && pool.ready.len() + pool.unavailable.len() < LIMIT {
-            let path = Self::destination(&root, "pool");
-            let (tree, _) = self.repo.add(&target, &path, None, true)?;
+        self.inspect_pool(&trees, &root, &mut pool);
+        // Bound this pass even when agents keep taking slots as we build.
+        let missing = requested
+            .saturating_sub(pool.ready.len())
+            .min(LIMIT.saturating_sub(pool.ready.len() + pool.unavailable.len()));
+        for _ in 0..missing {
+            let slot = Slot::reserve(Self::destination(&root, "pool"), &target.head)?;
+            drop(lock);
+            let (tree, _) = self.repo.add(&target, &slot.path, None, true)?;
             let admin = self.repo.verify(&tree)?;
+
+            lock = self.repo.lock()?;
+            let live = self.repo.worktrees()?;
+            let tree = live
+                .iter()
+                .find(|tree| tree.path == slot.path)
+                .context("new pool checkout disappeared")?;
             ensure!(
-                ready(&tree, &admin, &target.head)?,
-                "new checkout is not clean and full; inspect {}",
-                path.display()
+                !tree.primary
+                    && tree.branch.is_none()
+                    && slot.matches(tree)
+                    && self.repo.verify(tree)? == admin
+                    && !admin.join(RECORD_FILE).try_exists()?
+                    && ready(tree, &admin, &target.head)?,
+                "new checkout changed or is not clean and full; inspect {}",
+                slot.path.display()
             );
-            Slot::save(&tree, &admin, &target.head)?;
-            pool.ready.push(path);
+            self.inspect_pool(&live, &root, &mut pool);
+            ensure!(
+                pool.ready.len() + pool.unavailable.len() < LIMIT,
+                "pool filled during checkout; inspect {}",
+                slot.path.display()
+            );
+            slot.publish(&admin)?;
+            pool.ready.push(slot.path);
             pool.created += 1;
+            if pool.ready.len() >= requested {
+                break;
+            }
         }
         pool.ready.sort();
         Ok(pool)
     }
 
-    // Called under the same repository lock as prewarm and assignment writes.
+    // Called under the same repository lock as slot publication and assignment writes.
     pub(super) fn take_prewarmed(
         &self,
         trees: &[Worktree],
