@@ -43,6 +43,7 @@ and edits.** To recover the release command, repeat the same `acquire` request.
 
 | Task | Command |
 | --- | --- |
+| [Run an agent and release on exit](docs/cli.md#launch-a-command) | `inforest run fix/login -- codex` |
 | [Prepare worktrees in advance](docs/cli.md#prewarm-worktrees) | `inforest prewarm --count 2` |
 | [Check out selected directories](docs/cli.md#sparse-checkouts) | `inforest acquire fix/api --session sam --sparse src` |
 | [Read a committed file](docs/cli.md#review-commits) | `inforest review HEAD --file README.md` |

@@ -214,6 +214,7 @@ impl Workspaces {
         let remote = config.hosts.get(&request.host).context("unknown host")?;
         let _lock = self.repo.lock()?;
         let (tree, admin, mut record) = self.assigned(&request.assignment)?;
+        super::run::check_stopped(&admin)?;
         ensure!(
             record.branch == request.branch && !tree.locked,
             "assignment does not own this unlocked branch"

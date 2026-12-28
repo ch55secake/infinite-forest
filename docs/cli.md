@@ -38,6 +38,32 @@ release command, including the ID, to stderr.
 external, locked or missing checkout. If the branch or directory changed,
 inspect `git worktree list` before retrying.
 
+## Launch a command
+
+```sh
+inforest run fix/login -- codex
+inforest run experiment -- bash
+inforest run feature/ui --base origin/main -- opencode --standalone
+```
+
+`run` reserves the branch with a unique session, sets `FOREST_SESSION`
+and `FOREST_ASSIGNMENT`, and runs the command directly in the checkout.
+Use `--warm` to request Cargo cache cloning. The command owns the terminal,
+stdout, stderr and exit code; put its arguments after `--` and omit the
+global `--json`. A signal exit returns 128 plus the signal number.
+
+The foreground process defines the lifetime. Use a foreground client that
+waits for its work to finish. When it exits, even on error, the assignment
+ends and the files stay. For persistent servers, use the agent adapter or
+`acquire` instead.
+
+If the launcher dies, use `list` and `recover` to find the assignment. Once
+the old writer has stopped, `inforest run fix/login --resume <assignment> -- codex`
+can take over that exact assignment. It also works with an explicit `acquire`.
+An unsuccessful launch preserves a supplied assignment. A live run blocks
+release, handoff and a second launch; a surviving child inherits the lock
+unless it closes extra file descriptors.
+
 ## Sparse checkouts
 
 ```sh
