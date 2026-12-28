@@ -4,6 +4,30 @@ The CLI and the MCP server share assignments. Give each writer a unique
 session ID. Use the returned **path** as the working directory for edits
 and commands. Save the **assignment** ID to expand or release the worktree.
 
+## OpenCode
+
+Install the [V2 server plugin](../integrations/opencode/inforest.js) from
+this repository, with `inforest` on the server's `PATH`:
+
+```sh
+plugins="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins"
+mkdir -p "$plugins"
+cp integrations/opencode/inforest.js "$plugins/"
+```
+
+Restart the server. Create a worktree as usual and open or move the
+session into the returned directory. The plugin uses the requested starting
+ref, an independent `opencode/<name>-<suffix>` branch and the local Infinite
+Forest root, including any compatible prewarmed checkout.
+
+OpenCode creates the worktree before it knows the session ID. The first
+prompt or model request binds the reservation to its root session; its
+subagents share that reservation. Each independent writer needs a separate
+worktree. Reopening the same session keeps its assignment. Removing it in
+OpenCode releases the saved assignment and keeps the files, even with
+force. Archiving or deleting the owning session also releases it when the
+plugin is running there. Closing a client or going idle doesn't release it.
+
 ## Shell scripts
 
 `--json` writes the result to stdout. This example uses `jq` to extract
