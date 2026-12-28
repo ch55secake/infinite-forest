@@ -4,6 +4,20 @@ The CLI and the MCP server share assignments. Give each writer a unique
 session ID. Use the returned **path** as the working directory for edits
 and commands. Save the **assignment** ID to expand or release the worktree.
 
+## Shared agent skill
+
+Install the skill for OpenCode and Codex from a source checkout:
+
+```sh
+mkdir -p ~/.agents/skills/inforest
+cp integrations/skills/inforest/SKILL.md ~/.agents/skills/inforest/
+```
+
+Add the [isolated work instructions](../integrations/AGENTS.md) to your
+agent's global instructions. Ask it to work in a separate checkout. Use
+the adapter below for your client and check `inforest list` from the
+original repository to see the reservation.
+
 ## OpenCode
 
 Install the [V2 server plugin](../integrations/opencode/inforest.js) from
