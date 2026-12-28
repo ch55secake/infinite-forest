@@ -490,7 +490,7 @@ fn populate(
     // applies skip-worktree bits even for an inherited non-sparse index.
     output(git(path).args(["read-tree", "-m", oid]))?;
     output(git(path).args(["read-tree", "-mu", oid]))?;
-    let cloned = seed.install(repo, path)?;
+    let cloned = seed.install(repo, path, oid)?;
     if cloned.files > 0 {
         output(git(path).args(["update-index", "--ignore-missing", "--refresh"]))?;
     }

@@ -35,6 +35,35 @@ fn closest_checkout_shares_data_but_reports_independent_private_writes() {
 }
 
 #[test]
+fn donor_search_prefers_clean_exact_revisions_across_batches() {
+    let repo = Repo::new();
+    fs::write(repo.main.join("extra"), "new").unwrap();
+    repo.commit();
+    fs::write(repo.main.join("tracked"), "caller edit").unwrap();
+    // The first checkout matches every requested blob but is at a different
+    // revision. The first four exact-revision checkouts have local edits.
+    for i in 0..7 {
+        let path = repo.root.join(format!("donor-{i}"));
+        let base = if i == 0 { "HEAD" } else { "HEAD~1" };
+        git(
+            &repo.main,
+            &["worktree", "add", "--detach", path.to_str().unwrap(), base],
+        );
+        if (1..=4).contains(&i) {
+            fs::write(path.join("tracked"), "other local edit").unwrap();
+        }
+    }
+    let claim = repo.run(&["acquire", "task", "--session", "a", "--base", "HEAD~1"]);
+    let path = Path::new(claim["path"].as_str().unwrap());
+    assert_eq!(fs::read(path.join("tracked")).unwrap(), b"original");
+    assert!(!path.join("extra").exists());
+    if repo.can_clone() {
+        assert_eq!(claim["cloned"]["files"], 2);
+        assert_eq!(claim["cloned"]["source"], json!(repo.root.join("donor-5")));
+    }
+}
+
+#[test]
 fn review_reads_commits_without_registering_or_materializing_a_checkout() {
     let repo = Repo::new();
     fs::write(repo.main.join("tracked"), "second\n").unwrap();

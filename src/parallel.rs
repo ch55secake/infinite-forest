@@ -1,5 +1,7 @@
 use std::{sync::Mutex, thread};
 
+pub const WORKERS: usize = 4;
+
 // Bound simultaneous Git/SSH processes and filesystem walks. Workers take
 // the next job as they finish, but write into slots in the original order.
 pub fn map<T, R: Send>(
@@ -7,7 +9,7 @@ pub fn map<T, R: Send>(
     run: impl Fn(T) -> R + Sync,
 ) -> Vec<R> {
     let items = items.into_iter();
-    let workers = items.len().min(4);
+    let workers = items.len().min(WORKERS);
     if workers < 2 {
         return items.map(run).collect();
     }
