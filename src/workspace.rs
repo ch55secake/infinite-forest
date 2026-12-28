@@ -16,7 +16,7 @@ use crate::git::{self, Checkout, Repository, Worktree};
 use crate::storage::{self, Optimize, Preview, Report, Storage};
 use crate::{
     cache,
-    fleet::{List, Scope},
+    fleet::{Fleet, List, Scan, Scope},
     parallel,
     review::{self, Review, Reviewed},
 };
@@ -261,6 +261,10 @@ impl Workspaces {
             Inventory::read(&self.repo)?,
             &["list"],
         )
+    }
+
+    pub fn fleet(&self, request: Fleet) -> Result<Scope<Scan>> {
+        request.inspect(self.repo.directory())
     }
 
     pub fn storage(&self, request: Storage) -> Result<Scope<Report>> {

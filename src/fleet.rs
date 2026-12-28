@@ -18,6 +18,7 @@ use crate::parallel;
 mod discovery;
 mod query;
 mod registry;
+mod search;
 pub use discovery::{Fleet, Scan, ScanArgs};
 pub use query::Query;
 pub use registry::HostCommand;

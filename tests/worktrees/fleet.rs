@@ -403,3 +403,126 @@ fn duplicate_clones_need_a_mapping_and_linked_checkouts_do_not() {
         json!(duplicate)
     );
 }
+
+#[test]
+fn worksets_follow_live_writers_across_different_repositories_and_hosts() {
+    let fleet = FleetFixture::new();
+    let repo = &fleet.repo;
+    git(
+        &fleet.remote,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:owner/backend.git",
+        ],
+    );
+    let session = "alex's login fix";
+    let acquire = |path: &Path, branch: &str| {
+        run(fleet
+            .cli()
+            .arg("-C")
+            .arg(path)
+            .args(["acquire", branch, "--session", session]))
+    };
+    let ui = acquire(&repo.main, "ui/login");
+    let backend = acquire(&fleet.remote, "api/login");
+    let active = || run(fleet.cli().args(["fleet", "--session", session]));
+    let rows = active();
+    for (index, claim) in [ui, backend.clone()].iter().enumerate() {
+        let project = &rows["hosts"][index]["data"]["repositories"][0];
+        assert_eq!(project["worktrees"].as_array().unwrap().len(), 1);
+        assert_eq!(project["worktrees"][0]["path"], claim["path"]);
+        assert_eq!(project["worktrees"][0]["session"], session);
+    }
+    let scoped = run(fleet
+        .cli()
+        .args(["fleet", "--branch", "api/login", "--session", session]));
+    assert_eq!(scoped["hosts"][0]["data"]["repositories"], json!([]));
+    assert_eq!(scoped["hosts"][1], rows["hosts"][1]);
+    let (mut server, mut call) = mcp(repo);
+    let local = call(3, "fleet", json!({"session":session, "local":true}));
+    assert_eq!(local["structuredContent"]["hosts"][0], rows["hosts"][0]);
+    assert_eq!(
+        call(4, "fleet", json!({"pr":"1", "branch":"main"}))["isError"],
+        true
+    );
+    drop(call);
+    assert!(server.wait().unwrap().success());
+    let path = Path::new(backend["path"].as_str().unwrap());
+    fs::rename(path, path.with_file_name("stale")).unwrap();
+    assert_eq!(active()["hosts"][1]["data"]["repositories"], json!([]));
+    let stale = run(fleet.cli().args(["fleet", "--branch", "api/login"]));
+    let project = &stale["hosts"][1]["data"]["repositories"][0];
+    assert_eq!(project["worktrees"], json!([]));
+    assert_eq!(project["unavailable"][0]["path"], backend["path"]);
+}
+
+#[test]
+fn pr_search_resolves_once_and_matches_the_head_repository_and_exact_branch() {
+    let fleet = FleetFixture::new();
+    let repo = &fleet.repo;
+    git(&repo.main, &["switch", "-c", "fix/login"]);
+    git(
+        &fleet.remote,
+        &["remote", "set-url", "origin", "git@github.com:fork/app.git"],
+    );
+    git(&fleet.remote, &["switch", "-c", "fix/login"]);
+    git(
+        &fleet.remote,
+        &["worktree", "add", "-b", "fix/login-more", "../similar"],
+    );
+    let gh = fleet.bin.join("gh");
+    fs::write(
+        &gh,
+        r#"#!/bin/sh
+echo "$*" >> "$HOME/gh-calls"
+[ "$*" = "api --hostname github.com repos/owner/app/pulls/7" ] || exit 1
+echo '{"head":{"ref":"fix/login","repo":{"full_name":"Fork/App"}}}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let same_branch = run(fleet.cli().args(["fleet", "--branch", "fix/login"]));
+    assert_eq!(
+        same_branch["hosts"][0]["data"]["repositories"][0]["origin"],
+        "github.com/owner/app"
+    );
+    for pr in ["7", "owner/app#7", "https://github.com/owner/app/pull/7"] {
+        let result = run(fleet
+            .cli()
+            .arg("-C")
+            .arg(&repo.main)
+            .args(["fleet", "--pr", pr]));
+        assert_eq!(result["hosts"][0]["data"]["repositories"], json!([]));
+        assert_eq!(result["hosts"][1], same_branch["hosts"][1]);
+        let project = &result["hosts"][1]["data"]["repositories"][0];
+        assert_eq!(project["origin"], "github.com/fork/app");
+        assert_eq!(project["worktrees"].as_array().unwrap().len(), 1);
+        assert_eq!(project["worktrees"][0]["branch"], "fix/login");
+    }
+    for invalid in [
+        "owner/app#0",
+        "https://other.example/owner/app/pull/7",
+        "../app#7",
+    ] {
+        assert!(
+            !fleet
+                .cli()
+                .args(["fleet", "--pr", invalid])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let home = repo.main.parent().unwrap();
+    assert_eq!(
+        fs::read_to_string(home.join("gh-calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+    assert!(!home.join("other home/gh-calls").exists());
+}

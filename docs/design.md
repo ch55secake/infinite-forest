@@ -110,6 +110,11 @@ and the same checkout and assignment checks as `list`. Keep duplicate clones
 distinct even when their origins match. Omit credentials and local filesystem
 remotes from the origin label.
 
+Find a [workset][2] by the writer's session across repositories. Resolve
+pull requests once on the caller and filter by the head repository and
+exact branch on each host. Branch and PR matches are search results, never
+proof of ownership. Only live assignment records can match a session.
+
 For repository-scoped reads, explicit mappings take precedence. Otherwise
 look for a unique clone with the same normalized network origin and the
 same first-parent root of `HEAD` on the remote host. An unknown, ambiguous
@@ -170,10 +175,6 @@ does not establish that a build has stopped or that its output is disposable.
   rebuilds against copy-on-write sharing, packing and rebuilding. Measure
   actual free space and time to the next successful build. A directory named
   `target` or an ignored file is not evidence that its contents are disposable.
-- **[Worksets][2].** Group a task across repositories and machines. Matching branch
-  names are a suggestion, not proof. Execute Git operations on the owning host
-  and keep unreachable members pending. Build replicas have their own owners
-  and retention policies.
 - **[Reversible parking][4].** Make parking a distinct, explicit operation. A parked
   checkout is no longer discoverable by Git until restored. Start with clean,
   idle, linked worktrees. Pin the exact commit before removal and refuse to

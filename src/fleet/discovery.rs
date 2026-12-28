@@ -9,7 +9,7 @@ use clap::Args;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
-use super::{Host, Scope, registry::Registry, ssh};
+use super::{Host, Scope, registry::Registry, search::Filter, ssh};
 use crate::{
     git::{Repository, git, output},
     parallel,
@@ -23,11 +23,28 @@ pub struct Fleet {
     #[arg(long)]
     #[serde(default)]
     local: bool,
+    /// Exact local branch name across repositories.
+    #[arg(long, conflicts_with = "pr")]
+    branch: Option<String>,
+    /// Active writer session shared by related checkouts.
+    #[arg(long, allow_hyphen_values = true)]
+    session: Option<String>,
+    /// GitHub pull request URL, OWNER/REPO#NUMBER or number in the current repository.
+    #[arg(long)]
+    pr: Option<String>,
 }
 
 // One request per SSH alias. A scan never follows another machine's aliases.
 #[derive(Args)]
 pub struct ScanArgs {
+    #[command(flatten)]
+    roots: Roots,
+    #[command(flatten)]
+    filter: Filter,
+}
+
+#[derive(Args)]
+pub(super) struct Roots {
     #[arg(long)]
     projects: Vec<PathBuf>,
 }
@@ -82,13 +99,7 @@ fn network_origin(url: &str) -> Option<String> {
     };
     let path = path.split(['?', '#']).next()?.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
-    let valid = |part: &str| {
-        !matches!(part, "" | "." | "..")
-            && part
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-    };
-    if !host.split(':').all(valid) || !path.split('/').all(valid) {
+    if !host.split(':').all(valid_part) || !path.split('/').all(valid_part) {
         return None;
     }
     let host = host.to_ascii_lowercase();
@@ -97,6 +108,13 @@ fn network_origin(url: &str) -> Option<String> {
         id.make_ascii_lowercase();
     }
     Some(id)
+}
+
+pub(super) fn valid_part(part: &str) -> bool {
+    !matches!(part, "" | "." | "..")
+        && part
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
 pub(super) fn origin(repo: &Repository) -> Option<String> {
@@ -162,7 +180,11 @@ pub(super) fn discover(roots: &[PathBuf]) -> (Vec<Repository>, Vec<Unavailable>)
 }
 
 impl Project {
-    fn inspect(repo: &Repository) -> Result<Self> {
+    fn inspect(repo: &Repository, filter: &Filter) -> Result<Option<Self>> {
+        let origin = origin(repo);
+        if filter.origin.is_some() && filter.origin != origin {
+            return Ok(None);
+        }
         let trees = repo.worktrees()?;
         let repository = trees
             .first()
@@ -171,20 +193,25 @@ impl Project {
             .clone();
         let mut project = Self {
             repository,
-            origin: origin(repo),
+            origin,
             worktrees: Vec::new(),
             unavailable: Vec::new(),
         };
         // Already parallel across repositories. Keep Git order within each one.
         for tree in trees {
-            if tree.bare {
+            if tree.bare
+                || (filter.branch.is_some() && tree.branch != filter.branch)
+                || (filter.session.is_some() && (tree.primary || tree.branch.is_none()))
+            {
                 continue;
             }
             let path = tree.path.clone();
             let branch = tree.branch.clone();
             let error = match Entry::inspect(repo, tree) {
                 Ok(entry) if entry.checkout.is_some() => {
-                    project.worktrees.push(entry);
+                    if filter.session.is_none() || entry.session == filter.session {
+                        project.worktrees.push(entry);
+                    }
                     continue;
                 }
                 Ok(entry) if entry.tree.missing => "missing checkout".to_string(),
@@ -192,25 +219,35 @@ impl Project {
                 Ok(_) => "cannot verify checkout".to_string(),
                 Err(error) => format!("{error:#}"),
             };
-            project.unavailable.push(Unavailable {
-                path,
-                branch,
-                error,
-            });
+            // A stale registration can name a branch but cannot identify a writer.
+            if filter.session.is_none() {
+                project.unavailable.push(Unavailable {
+                    path,
+                    branch,
+                    error,
+                });
+            }
         }
-        Ok(project)
+        if (filter.session.is_some() || filter.branch.is_some())
+            && project.worktrees.is_empty()
+            && project.unavailable.is_empty()
+        {
+            return Ok(None);
+        }
+        Ok(Some(project))
     }
 }
 
 impl Scan {
-    fn local(roots: &[PathBuf]) -> Self {
+    fn local(roots: &[PathBuf], filter: &Filter) -> Self {
         let (repos, mut unavailable) = discover(roots);
         let mut repositories = Vec::new();
         for result in parallel::map(repos, |repo| {
-            Project::inspect(&repo).map_err(|e| Unavailable::new(repo.directory(), e))
+            Project::inspect(&repo, filter).map_err(|e| Unavailable::new(repo.directory(), e))
         }) {
             match result {
-                Ok(project) => repositories.push(project),
+                Ok(Some(project)) => repositories.push(project),
+                Ok(None) => {}
                 Err(error) => unavailable.push(error),
             }
         }
@@ -223,8 +260,8 @@ impl Scan {
     }
 }
 
-impl ScanArgs {
-    pub(super) fn roots(self) -> Result<Vec<PathBuf>> {
+impl Roots {
+    pub(super) fn resolve(self) -> Result<Vec<PathBuf>> {
         if self.projects.is_empty() {
             Registry::load()?.local_projects()
         } else {
@@ -235,22 +272,26 @@ impl ScanArgs {
             Ok(self.projects)
         }
     }
+}
 
+impl ScanArgs {
     pub fn run(self) -> Result<Scan> {
-        Ok(Scan::local(&self.roots()?))
+        Ok(Scan::local(&self.roots.resolve()?, &self.filter))
     }
 }
 
 impl Fleet {
-    pub fn inspect(self) -> Result<Scope<Scan>> {
+    pub fn inspect(self, directory: &Path) -> Result<Scope<Scan>> {
+        let filter = Filter::resolve(directory, self.branch, self.session, self.pr)?;
         let mut registry = Registry::load()?;
-        let local = Scan::local(&registry.local_projects()?);
+        let local = Scan::local(&registry.local_projects()?, &filter);
         let mut hosts = vec![Host::new("local".into(), Ok(local))];
         if !self.local {
             registry.hosts.remove("local");
             hosts.extend(parallel::map(registry.hosts, |(host, entry)| {
                 let mut args = vec!["scan"];
                 entry.append_roots(&mut args);
+                filter.append(&mut args);
                 let result = ssh(&host, &args, None);
                 Host::new(host, result)
             }));

@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand};
 use serde::de::DeserializeOwned;
 
-use super::{ScanArgs, discovery, registry::Registration, ssh};
+use super::{discovery, registry::Registration, ssh};
 use crate::{
     git::{Repository, git, output},
     parallel,
@@ -15,7 +15,7 @@ use crate::{
 #[derive(Args)]
 pub struct Query {
     #[command(flatten)]
-    scan: ScanArgs,
+    roots: discovery::Roots,
     #[arg(long)]
     origin: String,
     #[arg(long)]
@@ -82,7 +82,7 @@ impl Identity {
 
 impl Query {
     pub fn run(self) -> Result<String> {
-        let (repos, unavailable) = discovery::discover(&self.scan.roots()?);
+        let (repos, unavailable) = discovery::discover(&self.roots.resolve()?);
         let matches = parallel::map(repos, |repo| {
             if discovery::origin(&repo).as_ref() == Some(&self.origin)
                 && ancestor(&repo).as_ref().ok() == Some(&self.ancestor)
