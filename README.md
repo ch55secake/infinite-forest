@@ -11,6 +11,8 @@ Requires macOS or Linux and Git 2.37 or newer.
 brew install ch55secake/tap/inforest
 ```
 
+For OpenCode or Codex, run [`inforest setup`](docs/automation.md#agent-setup).
+
 You can also [download a binary](https://github.com/ch55secake/infinite-forest/releases/latest)
 or [build from source](docs/cli.md#install-without-homebrew).
 
@@ -50,6 +52,6 @@ and edits.** To recover the release command, repeat the same `acquire` request.
 | [Measure disk usage](docs/cli.md#disk-usage) | `inforest storage` |
 | [List worktrees across machines](docs/cli.md#ssh-hosts) | `inforest list --all-hosts` |
 | [Use JSON in scripts](docs/automation.md#shell-scripts) | `inforest --json list` |
-| [Connect OpenCode, Codex or another agent](docs/automation.md) | `inforest mcp` |
+| [Connect another MCP client](docs/automation.md#mcp-over-stdio) | `inforest mcp` |
 
 [CLI guide](docs/cli.md) · [Scripts and agents](docs/automation.md) · [How it works](docs/design.md)

@@ -4,33 +4,31 @@ The CLI and the MCP server share assignments. Give each writer a unique
 session ID. Use the returned **path** as the working directory for edits
 and commands. Save the **assignment** ID to expand or release the worktree.
 
-## Shared agent skill
+## Agent setup
 
-Install the skill for OpenCode and Codex from a source checkout:
+Run this once on each machine where you use OpenCode or Codex:
 
 ```sh
-mkdir -p ~/.agents/skills/inforest
-cp integrations/skills/inforest/SKILL.md ~/.agents/skills/inforest/
+inforest setup
 ```
 
-Add the [isolated work instructions](../integrations/AGENTS.md) to your
-agent's global instructions. Ask it to work in a separate checkout. Use
-the adapter below for your client and check `inforest list` from the
-original repository to see the reservation.
+Setup detects clients on `PATH` and installs the shared skill in
+`~/.agents/skills/inforest/`. Use `--opencode` or `--codex` to select
+clients explicitly, or `--dry-run` to preview the files that would change.
+Run it again after upgrading to refresh the bundled adapters. It works
+outside a repository. Keep `inforest` on the agent's `PATH`.
+
+In Codex, use `/hooks` to review and trust the three `inforest codex-hook`
+commands. Ask the agent to work in a separate checkout and use `inforest list`
+in the original repository to see its reservation.
 
 ## OpenCode
 
-Install the [V2 server plugin](../integrations/opencode/inforest.js) from
-this repository, with `inforest` on the server's `PATH`:
+Setup installs the [V2 server plugin](../integrations/opencode/inforest.js)
+in `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/`.
 
-```sh
-plugins="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins"
-mkdir -p "$plugins"
-cp integrations/opencode/inforest.js "$plugins/"
-```
-
-Restart the server. Create a worktree as usual and open or move the
-session into the returned directory. The plugin uses the requested starting
+Create a worktree as usual and open or move the session into the
+returned directory. The plugin uses the requested starting
 ref, an independent `opencode/<name>-<suffix>` branch and the local Infinite
 Forest root, including any compatible prewarmed checkout.
 
@@ -44,17 +42,10 @@ plugin is running there. Closing a client or going idle doesn't release it.
 
 ## Codex
 
-For a new foreground session use `inforest run fix/login -- codex`.
-For an existing chat, register the MCP server:
-
-```sh
-codex mcp add inforest -- inforest mcp
-```
-
-Merge the event arrays in [hooks.json](../integrations/codex/hooks.json)
-into `${CODEX_HOME:-$HOME/.codex}/hooks.json`, preserving existing entries.
-The hooks run `inforest codex-hook` directly. Review and trust the three
-hooks in Codex with `/hooks`. Start Codex in a Git checkout.
+Setup registers `inforest mcp` in `config.toml` and merges the
+[lifecycle hooks](../integrations/codex/hooks.json) into `hooks.json` under
+`${CODEX_HOME:-$HOME/.codex}`. It preserves other servers, settings and hooks.
+Start Codex in a Git checkout or use `inforest run fix/login -- codex`.
 
 - `SessionStart` supplies `codex:<thread-id>` for MCP acquisitions. Opening
   an idle managed checkout claims it. A launcher keeps its own assignment.

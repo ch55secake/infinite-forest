@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 
@@ -19,14 +18,12 @@ def exercise(home):
         "XDG_STATE_HOME": str(home / "state"),
         "GIT_CONFIG_NOSYSTEM": "1",
     }
-    plugins = home / "config/opencode/plugins"
-    plugins.mkdir(parents=True)
-    shutil.copy("integrations/opencode/inforest.js", plugins)
     repo.mkdir()
 
     def run(*args):
         return subprocess.check_output(args, env=env, cwd=repo, text=True, timeout=25).strip()
 
+    run("inforest", "setup", "--opencode")
     run("git", "init", "-b", "main")
     for value in ["base", "next"]:
         (repo / "tracked").write_text(value)
