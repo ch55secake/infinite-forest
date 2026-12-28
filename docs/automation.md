@@ -31,19 +31,16 @@ plugin is running there. Closing a client or going idle doesn't release it.
 ## Codex
 
 For a new foreground session use `inforest run fix/login -- codex`.
-For an existing chat, register the MCP server and install the optional
-Python 3 hooks from this repository:
+For an existing chat, register the MCP server:
 
 ```sh
 codex mcp add inforest -- inforest mcp
-config="${CODEX_HOME:-$HOME/.codex}"
-mkdir -p "$config/hooks"
-cp integrations/codex/inforest.py "$config/hooks/"
 ```
 
 Merge the event arrays in [hooks.json](../integrations/codex/hooks.json)
-into `$config/hooks.json`, preserving existing entries. Review and trust
-the three hooks in Codex with `/hooks`. Start Codex in a Git checkout.
+into `${CODEX_HOME:-$HOME/.codex}/hooks.json`, preserving existing entries.
+The hooks run `inforest codex-hook` directly. Review and trust the three
+hooks in Codex with `/hooks`. Start Codex in a Git checkout.
 
 - `SessionStart` supplies `codex:<thread-id>` for MCP acquisitions. Opening
   an idle managed checkout claims it. A launcher keeps its own assignment.
