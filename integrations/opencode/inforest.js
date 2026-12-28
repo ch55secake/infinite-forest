@@ -1,3 +1,4 @@
+// Managed by inforest setup.
 // OpenCode V2 server plugin. Uses the same CLI as a human or MCP client.
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
@@ -105,7 +106,15 @@ export default {
     }))
 
     const claim = await storage.get(key(directory))
-    if (!claim) return
+    if (!claim) {
+      await ctx.session.hook("context", event => {
+        event.system.push({
+          type: "text",
+          text: "For isolated work, use the inforest skill and native worktree tools. Move the session into the returned directory before editing.",
+        })
+      })
+      return
+    }
     const admitted = new Set()
     async function check({ sessionID }) {
       admitted.delete(sessionID)

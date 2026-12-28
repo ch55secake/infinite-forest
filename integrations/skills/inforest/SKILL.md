@@ -3,6 +3,8 @@ name: inforest
 description: Create, resume or release isolated Git worktrees for coding tasks and parallel writers using Infinite Forest. Use when a task needs its own checkout or an existing assignment.
 ---
 
+<!-- Managed by inforest setup. -->
+
 Work on the machine running this session. Inspect `inforest --json list`
 or the `inforest` MCP `inspect` tool first. Check the current directory,
 branch and `git status` before editing. Keep existing edits intact.

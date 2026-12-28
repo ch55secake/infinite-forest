@@ -4,6 +4,7 @@ mod git;
 mod mcp;
 mod parallel;
 mod review;
+mod setup;
 mod storage;
 mod workspace;
 
@@ -40,6 +41,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Set up local agent integrations (defaults to clients on PATH).
+    Setup(setup::Setup),
     #[command(hide = true)]
     CodexHook,
     /// List all Git worktrees, including ones created by other tools.
@@ -173,6 +176,10 @@ fn print_volume(id: u64, volume: Volume) {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    if let Command::Setup(request) = cli.command {
+        request.install(cli.json)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if matches!(cli.command, Command::CodexHook) {
         workspace::codex::hook()?;
         return Ok(ExitCode::SUCCESS);
@@ -190,7 +197,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     let workspaces = Workspaces::open(&cli.directory, cli.root)?;
     match cli.command {
-        Command::CodexHook | Command::Cache => unreachable!(),
+        Command::Setup(_) | Command::CodexHook | Command::Cache => unreachable!(),
         Command::Stats => {
             let stats = workspaces.stats()?;
             if cli.json {
