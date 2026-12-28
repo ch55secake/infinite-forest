@@ -79,8 +79,9 @@ each repository. For clients that use `mcpServers`:
    The server can't change the client's working directory.
 3. When editing stops, call `release` with `{"assignment":"<saved ID>"}`.
 
-Disconnecting doesn't release an assignment. Retry `acquire` with the
-original arguments through MCP or the CLI to resume. Tool failures set
+Disconnecting doesn't release an assignment. Call `recover` with the
+original `branch` and `session` to look up the path, assignment ID and
+base without claiming an idle branch. Tool failures set
 `isError` and return `structuredContent.error`.
 
 ### Other tool calls
