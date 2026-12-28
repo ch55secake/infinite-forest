@@ -8,6 +8,8 @@ use std::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+#[path = "worktrees/codex.rs"]
+mod codex;
 #[path = "worktrees/features.rs"]
 mod features;
 #[path = "worktrees/pool.rs"]
@@ -702,9 +704,7 @@ fn base_is_only_used_for_new_branches_and_matching_retries() {
     repo.reject(ACQUIRE);
 }
 
-#[test]
-fn mcp_and_cli_share_assignments_across_disconnects() {
-    let repo = Repo::with_directories();
+fn mcp(repo: &Repo) -> (std::process::Child, impl FnMut(u32, &str, Value) -> Value) {
     let mut server = repo
         .cli(&repo.main)
         .arg("mcp")
@@ -714,7 +714,7 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
         .unwrap();
     let mut input = server.stdin.take().unwrap();
     let mut output = BufReader::new(server.stdout.take().unwrap());
-    let mut rpc = |id: Option<u32>, method: &str, params: Value| {
+    let mut rpc = move |id: Option<u32>, method: &str, params: Value| {
         let mut request = json!({"jsonrpc":"2.0","method":method,"params":params});
         if let Some(id) = id {
             request["id"] = json!(id);
@@ -756,13 +756,20 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
                 .any(|t| t["name"] == name)
         );
     }
-    let mut call = |id, name: &str, arguments| {
+    let call = move |id, name: &str, arguments| {
         rpc(
             Some(id),
             "tools/call",
             json!({"name":name,"arguments":arguments}),
         )
     };
+    (server, call)
+}
+
+#[test]
+fn mcp_and_cli_share_assignments_across_disconnects() {
+    let repo = Repo::with_directories();
+    let (mut server, mut call) = mcp(&repo);
     let args = json!({"branch":"feature/test","session":"agent-a","sparse":[]});
     let claim = call(3, "acquire", args.clone());
     let recovered = call(
@@ -848,7 +855,7 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
         claimed["structuredContent"]["path"],
         pool["structuredContent"]["ready"][0]
     );
-    drop(input);
+    drop(call);
     assert!(server.wait().unwrap().success());
     assert_eq!(
         repo.run(ACQUIRE)["assignment"],
