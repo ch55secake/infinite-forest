@@ -211,7 +211,9 @@ impl Transfer {
 impl Workspaces {
     pub fn move_to(&self, request: Move) -> Result<Receipt> {
         let config = Config::load(&self.repo)?;
-        let remote = config.hosts.get(&request.host).context("unknown host")?;
+        let remote = config.hosts.get(&request.host).context(
+            "move requires an explicit repository mapping in infinite-forest-hosts.json",
+        )?;
         let _lock = self.repo.lock()?;
         let (tree, admin, mut record) = self.assigned(&request.assignment)?;
         super::run::check_stopped(&admin)?;

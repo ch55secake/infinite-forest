@@ -52,6 +52,8 @@ enum Command {
     Fleet(fleet::Fleet),
     #[command(hide = true)]
     Scan(fleet::ScanArgs),
+    #[command(hide = true)]
+    Query(fleet::Query),
     /// List all Git worktrees, including ones created by other tools.
     List(fleet::List),
     /// Show local assignment counts, mean checkout times and cache hits.
@@ -256,6 +258,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         println!("{}", serde_json::to_string(&request.run()?)?);
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::Query(request) = cli.command {
+        println!("{}", request.run()?);
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Command::Host(request) = cli.command {
         request.run(cli.json)?;
         return Ok(ExitCode::SUCCESS);
@@ -286,6 +292,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         | Command::Host(_)
         | Command::Fleet(_)
         | Command::Scan(_)
+        | Command::Query(_)
         | Command::Cache => {
             unreachable!()
         }

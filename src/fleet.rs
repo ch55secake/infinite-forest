@@ -4,6 +4,7 @@ use std::{
     io::ErrorKind,
     path::PathBuf,
     process::{Command, Stdio},
+    sync::LazyLock,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -15,14 +16,16 @@ use crate::git::Repository;
 use crate::parallel;
 
 mod discovery;
+mod query;
 mod registry;
 pub use discovery::{Fleet, Scan, ScanArgs};
+pub use query::Query;
 pub use registry::HostCommand;
 
 #[derive(Args, Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct List {
-    /// Include the other checkouts configured for this repository over SSH.
+    /// Include matching clones on registered SSH hosts.
     #[arg(long)]
     #[serde(default)]
     pub all_hosts: bool,
@@ -119,12 +122,20 @@ fn ssh<T: DeserializeOwned>(host: &str, args: &[&str], input: Option<fs::File>) 
         .arg(command)
         .stdin(input.map(Stdio::from).unwrap_or_else(Stdio::null))
         .output()?;
-    ensure!(
-        result.status.success(),
-        "ssh {host} ({}): {}",
-        result.status,
-        String::from_utf8_lossy(&result.stderr).trim()
-    );
+    if !result.status.success() {
+        #[derive(Deserialize)]
+        struct Failure {
+            error: String,
+        }
+        if let Ok(failure) = serde_json::from_slice::<Failure>(&result.stderr) {
+            anyhow::bail!("{}", failure.error);
+        }
+        anyhow::bail!(
+            "ssh {host} ({}): {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr).trim()
+        );
+    }
     serde_json::from_slice(&result.stdout).context("invalid remote inforest response")
 }
 
@@ -157,14 +168,26 @@ impl<T: DeserializeOwned + Send> Scope<T> {
         if !all_hosts {
             return Ok(Self::Local(local));
         }
+        let mapped = Config::load(repo)?.hosts;
+        let mut targets = registry::Registry::load()?.hosts;
+        targets.remove("local");
+        for alias in mapped.keys() {
+            targets.entry(alias.clone()).or_default();
+        }
+        // Explicit paths also support local remotes and unrelated branch histories.
+        // Only walk HEAD if at least one alias needs automatic discovery.
+        let identity = LazyLock::new(|| query::Identity::read(repo));
         let mut hosts = vec![Host::new("local".into(), Ok(local))];
-        hosts.extend(parallel::map(
-            Config::load(repo)?.hosts,
-            |(host, remote)| {
-                let result = remote.call(&host, args, None);
-                Host::new(host, result)
-            },
-        ));
+        hosts.extend(parallel::map(targets, |(host, entry)| {
+            let result = match mapped.get(&host) {
+                Some(remote) => remote.call(&host, args, None),
+                None => identity
+                    .as_ref()
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))
+                    .and_then(|id| id.query(&host, &entry, args)),
+            };
+            Host::new(host, result)
+        }));
         Ok(Self::Fleet { hosts })
     }
 

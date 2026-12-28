@@ -99,8 +99,8 @@ fn network_origin(url: &str) -> Option<String> {
     Some(id)
 }
 
-fn origin(repo: &Repository) -> Option<String> {
-    let url = output(git(repo.directory()).args(["config", "--get", "remote.origin.url"])).ok()?;
+pub(super) fn origin(repo: &Repository) -> Option<String> {
+    let url = output(git(repo.common()).args(["config", "--get", "remote.origin.url"])).ok()?;
     network_origin(&url)
 }
 
@@ -139,7 +139,7 @@ fn visit(
     Ok(())
 }
 
-fn discover(roots: &[PathBuf]) -> (Vec<Repository>, Vec<Unavailable>) {
+pub(super) fn discover(roots: &[PathBuf]) -> (Vec<Repository>, Vec<Unavailable>) {
     let mut paths = BTreeSet::new();
     let mut unavailable = Vec::new();
     for root in roots {
@@ -224,17 +224,20 @@ impl Scan {
 }
 
 impl ScanArgs {
-    pub fn run(self) -> Result<Scan> {
-        let roots = if self.projects.is_empty() {
-            Registry::load()?.local_projects()?
+    pub(super) fn roots(self) -> Result<Vec<PathBuf>> {
+        if self.projects.is_empty() {
+            Registry::load()?.local_projects()
         } else {
             ensure!(
                 self.projects.iter().all(|path| path.is_absolute()),
                 "expected absolute project roots"
             );
-            self.projects
-        };
-        Ok(Scan::local(&roots))
+            Ok(self.projects)
+        }
+    }
+
+    pub fn run(self) -> Result<Scan> {
+        Ok(Scan::local(&self.roots()?))
     }
 }
 
@@ -247,9 +250,7 @@ impl Fleet {
             registry.hosts.remove("local");
             hosts.extend(parallel::map(registry.hosts, |(host, entry)| {
                 let mut args = vec!["scan"];
-                for path in &entry.projects {
-                    args.extend(["--projects", path.to_str().expect("validated project path")]);
-                }
+                entry.append_roots(&mut args);
                 let result = ssh(&host, &args, None);
                 Host::new(host, result)
             }));

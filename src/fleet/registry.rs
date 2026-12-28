@@ -40,6 +40,14 @@ pub(super) struct Registration {
     pub projects: Vec<PathBuf>,
 }
 
+impl Registration {
+    pub fn append_roots<'a>(&'a self, args: &mut Vec<&'a str>) {
+        for path in &self.projects {
+            args.extend(["--projects", path.to_str().expect("validated project path")]);
+        }
+    }
+}
+
 fn home() -> Result<PathBuf> {
     let home = PathBuf::from(env::var_os("HOME").context("set HOME to locate the host registry")?);
     ensure!(home.is_absolute(), "HOME must be absolute");
