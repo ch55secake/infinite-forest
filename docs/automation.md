@@ -28,6 +28,35 @@ OpenCode releases the saved assignment and keeps the files, even with
 force. Archiving or deleting the owning session also releases it when the
 plugin is running there. Closing a client or going idle doesn't release it.
 
+## Codex
+
+For a new foreground session use `inforest run fix/login -- codex`.
+For an existing chat, register the MCP server and install the optional
+Python 3 hooks from this repository:
+
+```sh
+codex mcp add inforest -- inforest mcp
+config="${CODEX_HOME:-$HOME/.codex}"
+mkdir -p "$config/hooks"
+cp integrations/codex/inforest.py "$config/hooks/"
+```
+
+Merge the event arrays in [hooks.json](../integrations/codex/hooks.json)
+into `$config/hooks.json`, preserving existing entries. Review and trust
+the three hooks in Codex with `/hooks`. Start Codex in a Git checkout.
+
+- `SessionStart` supplies `codex:<thread-id>` for MCP acquisitions. Opening
+  an idle managed checkout claims it. A launcher keeps its own assignment.
+- `PostToolUse` saves receipts for this thread's MCP acquisitions under
+  `~/.forest/codex` and forgets them on explicit MCP release.
+- `SessionEnd` releases saved IDs only. A crash or timeout can leave an
+  assignment for recovery. Ending a turn or compacting the chat doesn't
+  release the worktree.
+
+MCP can't relocate a running chat. Use the absolute returned path for file
+tools and commands, or `/cd` there between turns. Codex's own `--worktree`
+creates a separate checkout outside this integration.
+
 ## Shell scripts
 
 `--json` writes the result to stdout. This example uses `jq` to extract
