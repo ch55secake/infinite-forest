@@ -9,6 +9,8 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::parallel;
+
 pub(crate) mod cow;
 pub use cow::Cloned;
 
@@ -116,27 +118,13 @@ fn common_directory(directory: &Path) -> Result<PathBuf> {
 }
 
 pub fn checkout(path: &Path) -> Result<Checkout> {
-    let config = git(path)
-        .args([
-            "config",
-            "--bool",
-            "--get-regexp",
-            r"^core\.sparsecheckout(cone)?$",
-        ])
-        .output()?;
-    if config.status.code() == Some(1) {
+    let enabled = |key: &str| -> Result<bool> {
+        Ok(output(git(path).args(["config", "--bool", "--default=false", key]))? == "true")
+    };
+    if !enabled("core.sparsecheckout")? {
         return Ok(Checkout::Full);
     }
-    ensure!(
-        config.status.success(),
-        "cannot read sparse checkout settings"
-    );
-    let text = String::from_utf8(config.stdout)?;
-    let enabled = |key: &str| text.lines().rev().find_map(|l| l.strip_prefix(key)) == Some("true");
-    if !enabled("core.sparsecheckout ") {
-        return Ok(Checkout::Full);
-    }
-    if !enabled("core.sparsecheckoutcone ") {
+    if !enabled("core.sparsecheckoutcone")? {
         return Ok(Checkout::Patterns);
     }
     let list = output(git(path).args(["-c", "core.quotePath=false", "sparse-checkout", "list"]))?;
@@ -355,13 +343,17 @@ impl Repository {
         let mut start = base.unwrap_or("HEAD").to_owned();
         let mut create = false;
         if let Some(branch) = branch {
-            let name = output(git(&self.directory).args(["check-ref-format", "--branch", branch]))?;
-            ensure!(name == branch, "expected a literal branch name");
             let reference = format!("refs/heads/{branch}");
-            let exists = git(&self.directory)
-                .args(["show-ref", "--verify", "--quiet", &reference])
-                .output()?;
-            match exists.status.code() {
+            let (name, exists) = parallel::join(
+                || output(git(&self.directory).args(["check-ref-format", "--branch", branch])),
+                || {
+                    git(&self.directory)
+                        .args(["show-ref", "--verify", "--quiet", &reference])
+                        .output()
+                },
+            );
+            ensure!(name? == branch, "expected a literal branch name");
+            match exists?.status.code() {
                 Some(0) => {
                     ensure!(
                         base.is_none(),
@@ -391,7 +383,10 @@ impl Repository {
         let mut switch = git(path);
         switch.args(["switch", "--no-guess"]);
         if target.create {
-            switch.args(["--no-track", "-c", branch, &target.head]);
+            // The detached slot is already at the exact commit. Omitting the
+            // start point lets Git create the branch without merging the tree
+            // into itself. added_tree checks the live tip again after hooks.
+            switch.args(["--no-track", "-c", branch]);
         } else {
             switch.arg(branch);
         }

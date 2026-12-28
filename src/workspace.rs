@@ -429,16 +429,20 @@ impl Workspaces {
         } else {
             let target = self.repo.target(Some(&branch), base.as_deref())?;
             let root = self.root(&trees, true)?;
-            if pool_eligible && let Some(tree) = self.take_prewarmed(&trees, &root, &target)? {
+            let admin;
+            if pool_eligible
+                && let Some((tree, dir)) = self.take_prewarmed(&trees, &root, &target)?
+            {
                 new_tree = tree;
+                admin = dir;
                 prewarmed = true;
             } else {
                 let path = Self::destination(&root, &branch);
                 (new_tree, cloned) =
                     self.repo
                         .add(&target, &path, sparse.as_deref(), !no_copy_on_write)?;
+                admin = self.repo.admin(&new_tree.path)?;
             }
-            let admin = self.repo.admin(&new_tree.path)?;
             let metadata = new_tree.path.symlink_metadata()?;
             let record = Record {
                 branch: branch.clone(),

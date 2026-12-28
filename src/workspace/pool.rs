@@ -136,20 +136,25 @@ pub(super) fn registered(tree: &Worktree, admin: &Path) -> bool {
 // Recheck the live index and files on every claim. Even ignored local data
 // or an assume-unchanged entry disqualifies a slot. Never clean or reset it.
 fn ready(tree: &Worktree, admin: &Path, head: &str) -> Result<bool> {
-    if tree.locked
-        || tree.head.as_deref() != Some(head)
-        || !matches!(checkout(&tree.path)?, Checkout::Full)
-    {
+    if tree.locked || tree.head.as_deref() != Some(head) {
         return Ok(false);
     }
     check_idle(admin)?;
-    let index = bytes(git(&tree.path).args(["ls-files", "-v", "--stage", "-z"]))?;
-    if index.split(|&b| b == 0).any(|line| {
-        !line.is_empty() && !line.starts_with(b"H 100") && !line.starts_with(b"H 120000 ")
-    }) {
+    Ok(full_index(&tree.path)? && clean(&tree.path, head)?)
+}
+
+fn full_index(path: &Path) -> Result<bool> {
+    if !matches!(checkout(path)?, Checkout::Full) {
         return Ok(false);
     }
-    let status = bytes(git(&tree.path).args([
+    let index = bytes(git(path).args(["ls-files", "-v", "--stage", "-z"]))?;
+    Ok(!index.split(|&b| b == 0).any(|line| {
+        !line.is_empty() && !line.starts_with(b"H 100") && !line.starts_with(b"H 120000 ")
+    }))
+}
+
+fn clean(path: &Path, head: &str) -> Result<bool> {
+    let status = bytes(git(path).args([
         "-c",
         "core.fsmonitor=false",
         "-c",
@@ -395,18 +400,30 @@ impl Workspaces {
         trees: &[Worktree],
         root: &Path,
         target: &Target,
-    ) -> Result<Option<Worktree>> {
+    ) -> Result<Option<(Worktree, PathBuf)>> {
         for tree in trees {
-            let Some((admin, slot)) = self.slot(tree, root) else {
-                continue;
-            };
-            if slot.head.as_ref() != Some(&target.head)
+            if tree.locked
+                || tree.head.as_ref() != Some(&target.head)
                 || self.repo.directory().starts_with(&tree.path)
-                || !ready(tree, &admin, &target.head).unwrap_or(false)
             {
                 continue;
             }
-            if !matches!(checkout(self.repo.directory())?, Checkout::Full) {
+            let Some((admin, slot)) = self.slot(tree, root) else {
+                continue;
+            };
+            if slot.head.as_ref() != Some(&target.head) || check_idle(&admin).is_err() {
+                continue;
+            }
+            // Overlap the status walk with the independent index and sparse
+            // checks. A claim only validates one candidate at a time.
+            let (status, (index, caller)) = parallel::join(
+                || clean(&tree.path, &target.head),
+                || (full_index(&tree.path), checkout(self.repo.directory())),
+            );
+            if !index.unwrap_or(false) || !status.unwrap_or(false) {
+                continue;
+            }
+            if !matches!(caller?, Checkout::Full) {
                 return Ok(None);
             }
             let attached = self.repo.attach(target, &tree.path)?;
@@ -415,7 +432,7 @@ impl Workspaces {
                 "pool checkout changed during assignment"
             );
             fs::remove_file(admin.join(SLOT_FILE))?;
-            return Ok(Some(attached));
+            return Ok(Some((attached, admin)));
         }
         Ok(None)
     }

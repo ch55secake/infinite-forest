@@ -2,6 +2,18 @@ use std::{sync::Mutex, thread};
 
 pub const WORKERS: usize = 4;
 
+// Two independent reads with different result types. As with map, fall
+// back to the calling thread when the system cannot start another worker.
+pub fn join<A: Send, B>(left: impl Fn() -> A + Sync, right: impl FnOnce() -> B) -> (A, B) {
+    thread::scope(|scope| {
+        let Ok(worker) = thread::Builder::new().spawn_scoped(scope, &left) else {
+            return (left(), right());
+        };
+        let b = right();
+        (worker.join().expect("worker panicked"), b)
+    })
+}
+
 // Bound simultaneous Git/SSH processes and filesystem walks. Workers take
 // the next job as they finish, but write into slots in the original order.
 pub fn map<T, R: Send>(
