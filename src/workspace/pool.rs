@@ -118,12 +118,16 @@ impl Slot {
     }
 
     fn save(&self, admin: &Path, replace: bool) -> Result<()> {
-        let mut temp = NamedTempFile::new_in(admin)?;
+        self.write(&admin.join(SLOT_FILE), replace)
+    }
+
+    fn write(&self, marker: &Path, replace: bool) -> Result<()> {
+        let mut temp = NamedTempFile::new_in(marker.parent().context("missing marker directory")?)?;
         serde_json::to_writer(&mut temp, self)?;
         if replace {
-            temp.persist(admin.join(SLOT_FILE))?;
+            temp.persist(marker)?;
         } else {
-            temp.persist_noclobber(admin.join(SLOT_FILE))?;
+            temp.persist_noclobber(marker)?;
         }
         Ok(())
     }
@@ -216,6 +220,52 @@ impl Workspaces {
         .then_some((admin, slot))
     }
 
+    // An add can fail after Git has written files but before a linked slot
+    // can be published. Keep one reservation per root across crashes so an
+    // unattended refiller cannot accumulate unregistered checkouts.
+    fn pending(&self, root: &Path) -> Result<PathBuf> {
+        let meta = root.metadata()?;
+        Ok(self.repo.common().join(format!(
+            "infinite-forest-prewarm-{}-{}.pending",
+            meta.dev(),
+            meta.ino()
+        )))
+    }
+
+    fn blocked(&self, root: &Path, pool: &Pool) -> Result<Option<String>> {
+        let pending = self.pending(root)?;
+        match fs::read(&pending) {
+            Ok(data) => {
+                let slot: Slot = serde_json::from_slice(&data)
+                    .with_context(|| format!("invalid {}", pending.display()))?;
+                if slot.path.parent() == Some(root)
+                    && slot.path.try_exists()?
+                    && !pool.ready.contains(&slot.path)
+                    && !pool.unavailable.contains(&slot.path)
+                {
+                    return Ok(Some(format!(
+                        "checkout pending at {}",
+                        slot.path.display()
+                    )));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        // A gitlink can never pass full_index. Avoid even the first add.
+        let modes = bytes(git(self.repo.directory()).args([
+            "ls-tree",
+            "-r",
+            "--full-tree",
+            "--format=%(objectmode)",
+            &pool.head,
+        ]))?;
+        Ok(modes
+            .split(|&b| b == b'\n')
+            .any(|mode| mode == b"160000")
+            .then(|| "commit contains submodules".to_owned()))
+    }
+
     fn plan_pool(&self, request: &Prewarm) -> Result<(Target<'static>, PathBuf, Pool)> {
         let limit = request.count.unwrap_or(2);
         ensure!(
@@ -249,6 +299,10 @@ impl Workspaces {
         if let Some(demand) = &pool.adaptive
             && pool.ready.len() < pool.requested
         {
+            pool.paused = self.blocked(&root, &pool)?;
+            if pool.paused.is_some() {
+                return Ok((target, root, pool));
+            }
             pool.would_refresh = trees
                 .iter()
                 .filter(|tree| pool.unavailable.contains(&tree.path))
@@ -309,7 +363,10 @@ impl Workspaces {
     pub fn prewarm(&self, request: &Prewarm) -> Result<Pool> {
         if request.preview {
             let (_, root, mut pool) = self.plan_pool(request)?;
-            if request.adaptive && (pool.additions() > 0 || !pool.would_refresh.is_empty()) {
+            if request.adaptive
+                && pool.paused.is_none()
+                && (pool.additions() > 0 || !pool.would_refresh.is_empty())
+            {
                 pool.paused = storage::refill_pressure(&self.repo, &root)?;
             }
             if pool.paused.is_some() {
@@ -339,6 +396,9 @@ impl Workspaces {
         // Planning is advisory; refillers are serialized, and claims can
         // only reduce the available slots while this pass is running.
         let (target, root, mut pool) = self.plan_pool(request)?;
+        if pool.paused.is_some() {
+            return Ok(pool);
+        }
         // Bound this pass even when agents keep taking slots as we build.
         let missing = pool.additions();
         let refresh = std::mem::take(&mut pool.would_refresh);
@@ -353,11 +413,15 @@ impl Workspaces {
                 self.refresh(&root, path, &mut pool)?;
                 continue;
             }
+            let pending = request.adaptive.then(|| self.pending(&root)).transpose()?;
             let slot = Slot::reserve(
                 Self::destination(&root, "pool"),
                 &target.head,
                 request.adaptive,
             )?;
+            if let Some(path) = &pending {
+                slot.write(path, true)?;
+            }
             let (tree, _) = self.repo.add(&target, &slot.path, None, true)?;
             let admin = self.repo.verify(&tree)?;
 
@@ -384,6 +448,9 @@ impl Workspaces {
                 slot.path.display()
             );
             slot.save(&admin, false)?;
+            if let Some(path) = pending {
+                fs::remove_file(path)?;
+            }
             pool.ready.push(slot.path);
             pool.created += 1;
             if pool.ready.len() >= pool.requested {
