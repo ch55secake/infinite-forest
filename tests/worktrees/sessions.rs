@@ -104,7 +104,9 @@ fn run_protects_live_commands_and_allows_recovery_after_supervisor_loss() {
 #[test]
 fn run_forwards_termination_and_releases_only_after_exit() {
     let repo = Repo::new();
-    let mut launcher = repo
+    // Signal the launcher as soon as the child starts. If the signal is lost,
+    // the child exits normally after five seconds instead of hanging the suite.
+    let status = repo
         .cli(&repo.main)
         .args([
             "run",
@@ -112,23 +114,11 @@ fn run_forwards_termination_and_releases_only_after_exit() {
             "--",
             "sh",
             "-c",
-            "echo ready; exec cat",
+            r#"kill -TERM "$PPID"; exec sleep 5"#,
         ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
+        .status()
         .unwrap();
-    let mut ready = String::new();
-    BufReader::new(launcher.stdout.take().unwrap())
-        .read_line(&mut ready)
-        .unwrap();
-    assert_eq!(ready, "ready\n");
-    assert_eq!(
-        unsafe { libc::kill(launcher.id() as i32, libc::SIGTERM) },
-        0
-    );
-    let _keep_open = launcher.stdin.take();
-    assert_eq!(launcher.wait().unwrap().code(), Some(128 + libc::SIGTERM));
+    assert_eq!(status.code(), Some(128 + libc::SIGTERM));
     assert!(repo.run(&["list"])["worktrees"][1]["session"].is_null());
 }
 
