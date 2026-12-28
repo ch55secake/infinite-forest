@@ -52,11 +52,14 @@ pub(super) fn check_stopped(admin: &Path) -> Result<()> {
 
 // The CLI supervises just one foreground process. Leave it in the terminal's
 // process group for interactive input; also relay signals sent to us alone.
+// A child can be running before spawn() returns. Until its PID is published,
+// remember the first signal as a negative value in the same atomic slot.
 static CHILD: AtomicI32 = AtomicI32::new(0);
 
 extern "C" fn forward(signal: libc::c_int) {
-    let pid = CHILD.load(Ordering::Relaxed);
-    if pid > 0 {
+    if let Err(pid) = CHILD.compare_exchange(0, -signal, Ordering::Relaxed, Ordering::Relaxed)
+        && pid > 0
+    {
         // SAFETY: kill is async-signal-safe and pid is a single child, never a group.
         unsafe { libc::kill(pid, signal) };
     }
@@ -141,7 +144,10 @@ impl Workspaces {
                     .with_context(|| format!("cannot start {:?}", request.command[0]));
             }
         };
-        CHILD.store(child.id() as i32, Ordering::Relaxed);
+        let pending = CHILD.swap(child.id() as i32, Ordering::Relaxed);
+        if pending < 0 {
+            forward(-pending);
+        }
         let result = child.wait();
         CHILD.store(0, Ordering::Relaxed);
         let status = result.context("could not confirm command exit; assignment retained")?;
