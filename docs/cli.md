@@ -225,7 +225,15 @@ follows a remote machine's SSH aliases.
 
 ### Repository settings
 
-Put `infinite-forest-hosts.json` in the directory printed
+From a Git checkout, `list --all-hosts`, `storage --all-hosts` and
+`optimize --preview --all-hosts` look for one clone per registered SSH host.
+The network origin and first-parent root commit of the primary `HEAD` must match. SSH
+and HTTPS URLs for the same GitHub repository match even if the paths,
+branches or tips differ.
+
+For multiple clones, local-only origins, shallow history, or a handoff, pin
+a destination. A mapping overrides discovery for that alias and works
+without a global registration. Put `infinite-forest-hosts.json` in the directory printed
 by `git rev-parse --path-format=absolute --git-common-dir`. Use SSH aliases
 and absolute remote paths.
 
@@ -251,7 +259,8 @@ inforest optimize --preview --all-hosts
 
 ### Move a task
 
-The destination needs a clone with shared history and a free branch name.
+`move` requires an explicit repository mapping. The destination needs a
+clone with shared history and a free branch name.
 Resolve conflicts, submodules and special index entries first. Clean sparse
 checkouts keep their selection; expand modified ones before moving.
 

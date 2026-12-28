@@ -110,6 +110,12 @@ and the same checkout and assignment checks as `list`. Keep duplicate clones
 distinct even when their origins match. Omit credentials and local filesystem
 remotes from the origin label.
 
+For repository-scoped reads, explicit mappings take precedence. Otherwise
+look for a unique clone with the same normalized network origin and the
+same first-parent root of `HEAD` on the remote host. An unknown, ambiguous
+or shallow history can require a mapping. Select and inspect the repository
+in one SSH call. Discovery never selects a destination for a handoff.
+
 Run each inventory on its owning host using noninteractive SSH. Keep remote
 errors local to that host. Budgets use allocated bytes and filesystem free
 space. A preview uses the storage scan directly. Check live assignment records

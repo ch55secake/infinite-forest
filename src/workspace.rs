@@ -101,6 +101,15 @@ pub struct Inventory {
     pub worktrees: Vec<Entry>,
 }
 
+impl Inventory {
+    pub(crate) fn read(repo: &Repository) -> Result<Self> {
+        let entries = parallel::map(repo.worktrees()?, |tree| Entry::inspect(repo, tree));
+        Ok(Self {
+            worktrees: entries.into_iter().collect::<Result<_>>()?,
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Entry {
     #[serde(flatten)]
@@ -245,17 +254,13 @@ impl Workspaces {
         })
     }
 
-    fn inventory(&self) -> Result<Inventory> {
-        let entries = parallel::map(self.repo.worktrees()?, |tree| {
-            Entry::inspect(&self.repo, tree)
-        });
-        Ok(Inventory {
-            worktrees: entries.into_iter().collect::<Result<_>>()?,
-        })
-    }
-
     pub fn inspect(&self, request: List) -> Result<Scope<Inventory>> {
-        Scope::collect(&self.repo, request.all_hosts, self.inventory()?, &["list"])
+        Scope::collect(
+            &self.repo,
+            request.all_hosts,
+            Inventory::read(&self.repo)?,
+            &["list"],
+        )
     }
 
     pub fn storage(&self, request: Storage) -> Result<Scope<Report>> {

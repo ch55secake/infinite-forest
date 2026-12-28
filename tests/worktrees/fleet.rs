@@ -217,6 +217,15 @@ exec sh -c "$3"
         );
         cmd
     }
+
+    fn inspect(&self, args: &[&str]) -> Value {
+        run(self
+            .cli()
+            .arg("-C")
+            .arg(&self.repo.main)
+            .args(args)
+            .arg("--all-hosts"))
+    }
 }
 
 #[test]
@@ -252,5 +261,145 @@ fn inventory_batches_ssh_by_alias_without_recursing_or_losing_local_rows() {
             .lines()
             .count(),
         2
+    );
+}
+
+#[test]
+fn scoped_queries_use_live_origin_and_history_and_never_authorize_a_move() {
+    let fleet = FleetFixture::new();
+    let repo = &fleet.repo;
+    fs::write(repo.main.join("tracked"), "only here").unwrap();
+    repo.commit();
+    git(&fleet.remote, &["switch", "-c", "remote-task"]);
+    let report = fleet.inspect(&["list"]);
+    let local = &report["hosts"][0]["data"]["worktrees"][0];
+    let remote = &report["hosts"][1]["data"]["worktrees"][0];
+    assert_eq!(remote["path"], json!(fleet.remote), "{report}");
+    assert_eq!(remote["branch"], "remote-task");
+    assert_ne!(local["head"], remote["head"]);
+    let sizes = fleet.inspect(&["storage", "remote-task"]);
+    assert_eq!(
+        sizes["hosts"][1]["data"]["worktrees"][0]["path"],
+        json!(fleet.remote)
+    );
+    let preview = fleet.inspect(&["optimize", "--preview", "--budget-gib", "0"]);
+    assert!(
+        preview["hosts"][1]["data"]["volumes"].is_object(),
+        "{preview}"
+    );
+    let claim = repo.run(ACQUIRE);
+    let rejected = fleet
+        .cli()
+        .arg("-C")
+        .arg(&repo.main)
+        .args([
+            "move",
+            "feature/test",
+            "--host",
+            "online",
+            "--assignment",
+            claim["assignment"].as_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("explicit repository mapping"));
+    assert_eq!(repo.run(ACQUIRE)["assignment"], claim["assignment"]);
+    git(
+        &fleet.remote,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:another/app.git",
+        ],
+    );
+    let missing = fleet.inspect(&["list"]);
+    assert!(
+        missing["hosts"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("no clone")
+    );
+    assert!(missing["hosts"][0]["data"].is_object());
+    git(
+        &fleet.remote,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "ssh://git@github.com/owner/app.git",
+        ],
+    );
+    git(&fleet.remote, &["switch", "--orphan", "unrelated"]);
+    git(
+        &fleet.remote,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "other history",
+        ],
+    );
+    let unrelated = fleet.inspect(&["list"]);
+    assert!(
+        unrelated["hosts"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("matching Git history")
+    );
+    assert!(unrelated["hosts"][1]["data"].is_null());
+}
+
+#[test]
+fn duplicate_clones_need_a_mapping_and_linked_checkouts_do_not() {
+    let fleet = FleetFixture::new();
+    let remote = &fleet.remote;
+    git(remote, &["worktree", "add", "-b", "other", "../another"]);
+    git(
+        &remote.with_file_name("another"),
+        &["switch", "--orphan", "orphan"],
+    );
+    let first = fleet.inspect(&["list"]);
+    assert_eq!(
+        first["hosts"][1]["data"]["worktrees"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    git(remote, &["clone", "--no-local", ".", "../duplicate"]);
+    let duplicate = remote.with_file_name("duplicate");
+    git(
+        &duplicate,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/owner/app.git",
+        ],
+    );
+    let ambiguous = fleet.inspect(&["list"]);
+    assert!(
+        ambiguous["hosts"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("multiple clones")
+    );
+    let config = json!({"hosts":{"online":{"repository":duplicate}}});
+    fs::write(
+        fleet.repo.main.join(".git/infinite-forest-hosts.json"),
+        config.to_string(),
+    )
+    .unwrap();
+    let mapped = fleet.inspect(&["list"]);
+    assert_eq!(mapped["hosts"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        mapped["hosts"][1]["data"]["worktrees"][0]["path"],
+        json!(duplicate)
     );
 }
