@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::git::Repository;
 use crate::parallel;
 
+mod registry;
+pub use registry::HostCommand;
+
 #[derive(Args, Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct List {
@@ -56,6 +59,19 @@ pub fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+fn check_alias(host: &str) -> Result<()> {
+    ensure!(
+        host != "local"
+            && !host.is_empty()
+            && !host.starts_with('-')
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+        "expected an SSH host alias"
+    );
+    Ok(())
+}
+
 impl Remote {
     pub fn call<T: DeserializeOwned>(
         &self,
@@ -63,15 +79,7 @@ impl Remote {
         args: &[&str],
         input: Option<fs::File>,
     ) -> Result<T> {
-        ensure!(
-            host != "local"
-                && !host.is_empty()
-                && !host.starts_with('-')
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
-            "expected an SSH host alias"
-        );
+        check_alias(host)?;
         ensure!(
             self.repository.is_absolute(),
             "remote repository must be absolute"

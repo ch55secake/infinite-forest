@@ -192,7 +192,23 @@ Use `inforest storage --refresh` to replace the estimates. Plain scans bypass th
 
 ## SSH hosts
 
-On each machine, put `infinite-forest-hosts.json` in the directory printed
+Register an SSH alias once on the machine you work from:
+
+```sh
+inforest host add aegis
+inforest host add local --projects "$HOME/Code" --projects "$HOME/Projects"
+inforest host list
+inforest host remove aegis
+```
+
+The registry lives in `~/.forest/hosts.json`. `add` replaces the roots for
+one alias. Use absolute paths on the target machine, or omit `--projects`
+to use that machine's defaults (`~/Projects` unless configured). `local`
+is always included. Removing its override restores the default.
+
+### Repository settings
+
+Put `infinite-forest-hosts.json` in the directory printed
 by `git rev-parse --path-format=absolute --git-common-dir`. Use SSH aliases,
 absolute remote paths and the same `inforest` version on each host's
 noninteractive `PATH`.

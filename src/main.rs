@@ -45,6 +45,9 @@ enum Command {
     Setup(setup::Setup),
     #[command(hide = true)]
     CodexHook,
+    /// Manage the local registry of project roots and SSH aliases.
+    #[command(subcommand)]
+    Host(fleet::HostCommand),
     /// List all Git worktrees, including ones created by other tools.
     List(fleet::List),
     /// Show local assignment counts, mean checkout times and cache hits.
@@ -176,6 +179,10 @@ fn print_volume(id: u64, volume: Volume) {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    if let Command::Host(request) = cli.command {
+        request.run(cli.json)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Command::Setup(request) = cli.command {
         request.install(cli.json)?;
         return Ok(ExitCode::SUCCESS);
@@ -197,7 +204,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     let workspaces = Workspaces::open(&cli.directory, cli.root)?;
     match cli.command {
-        Command::Setup(_) | Command::CodexHook | Command::Cache => unreachable!(),
+        Command::Setup(_) | Command::CodexHook | Command::Host(_) | Command::Cache => {
+            unreachable!()
+        }
         Command::Stats => {
             let stats = workspaces.stats()?;
             if cli.json {
