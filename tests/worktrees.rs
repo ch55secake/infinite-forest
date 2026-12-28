@@ -12,6 +12,8 @@ use tempfile::TempDir;
 mod features;
 #[path = "worktrees/pool.rs"]
 mod pool;
+#[path = "worktrees/sessions.rs"]
+mod sessions;
 
 fn command(program: &str) -> Command {
     let mut cmd = Command::new(program);
@@ -763,6 +765,15 @@ fn mcp_and_cli_share_assignments_across_disconnects() {
     };
     let args = json!({"branch":"feature/test","session":"agent-a","sparse":[]});
     let claim = call(3, "acquire", args.clone());
+    let recovered = call(
+        17,
+        "recover",
+        json!({"branch":"feature/test","session":"agent-a"}),
+    );
+    assert_eq!(
+        recovered["structuredContent"]["assignment"],
+        claim["structuredContent"]["assignment"]
+    );
     repo.assert_cloned(&claim["structuredContent"], &[".gitignore", "tracked"]);
     assert_eq!(
         claim["structuredContent"]["checkout"]["directories"],

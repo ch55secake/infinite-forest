@@ -22,8 +22,10 @@ set `FOREST_SESSION`. The **assignment** is the ID `inforest` returns for
 that reservation. `acquire` prints the absolute path to stdout and the
 release command, including the ID, to stderr.
 
-- **Resume:** Repeat `acquire` with the same branch, session and `--base`
-  (if used) to recover the path and assignment ID.
+- **Resume:** `inforest recover fix/login --session alex` returns the current
+  path and release command, even if you forgot the original `--base`. It
+  fails if the assignment ended or the checkout is unavailable. Repeating
+  `acquire` with the original arguments can also start a new assignment.
 - **Switch writers:** Stop editing and run the printed `inforest release`
   command. The next writer gets a new ID and the existing files, including
   uncommitted, untracked and ignored files. An old ID can't release a new

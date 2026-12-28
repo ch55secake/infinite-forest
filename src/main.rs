@@ -64,6 +64,8 @@ enum Command {
     },
     /// Reserve a branch in an isolated worktree and print its location.
     Acquire(Acquire),
+    /// Look up an existing assignment without claiming or creating a checkout.
+    Recover(workspace::Recover),
     /// Add directories to an assigned sparse worktree, or expand it with --all.
     Expand(Expand),
     /// End an assignment, keeping the checkout and all local files.
@@ -345,6 +347,15 @@ fn run(cli: Cli) -> Result<()> {
                         );
                     }
                 }
+                eprintln!("To release: {BIN_NAME} release {}", claim.assignment);
+            }
+        }
+        Command::Recover(request) => {
+            let claim = workspaces.recover(request)?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&claim)?);
+            } else {
+                println!("{}", claim.path.display());
                 eprintln!("To release: {BIN_NAME} release {}", claim.assignment);
             }
         }

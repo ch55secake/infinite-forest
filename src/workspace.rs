@@ -51,6 +51,25 @@ pub struct Acquire {
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Recover {
+    /// Branch reserved by this session.
+    branch: String,
+    /// Original writer's session ID.
+    #[arg(long, env = "FOREST_SESSION")]
+    session: String,
+}
+
+#[derive(Serialize)]
+pub struct Recovered {
+    pub path: PathBuf,
+    branch: String,
+    session: String,
+    pub assignment: String,
+    base: Option<String>,
+}
+
+#[derive(Args, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Expand {
     /// Assignment ID returned by acquire.
     assignment: String,
@@ -310,6 +329,36 @@ impl Workspaces {
         self.acquire_locked(request, None)
     }
 
+    fn existing<'a>(trees: &'a [Worktree], branch: &str) -> Result<Option<&'a Worktree>> {
+        let mut matches = trees.iter().filter(|t| t.branch.as_deref() == Some(branch));
+        let tree = matches.next();
+        ensure!(
+            matches.next().is_none(),
+            "multiple worktrees have branch {branch}"
+        );
+        Ok(tree)
+    }
+
+    // A reconnect must not create a checkout or take an idle assignment.
+    pub fn recover(&self, request: Recover) -> Result<Recovered> {
+        let _lock = self.repo.lock()?;
+        let trees = self.repo.worktrees()?;
+        let tree = Self::existing(&trees, &request.branch)?.context("branch is not checked out")?;
+        ensure!(!tree.locked, "worktree is locked");
+        let admin = self.repo.verify(tree)?;
+        let writer = Record::load(tree, &admin)?
+            .and_then(|record| record.writer)
+            .filter(|writer| writer.session == request.session)
+            .context("no matching assignment for this session")?;
+        Ok(Recovered {
+            path: tree.path.clone(),
+            branch: request.branch,
+            session: writer.session,
+            assignment: writer.id,
+            base: writer.base,
+        })
+    }
+
     fn acquire_locked(
         &self,
         request: Acquire,
@@ -329,12 +378,7 @@ impl Workspaces {
             "supply a non-empty session ID without control characters"
         );
         let trees = self.repo.worktrees()?;
-        let mut matches = trees.iter().filter(|t| t.branch.as_ref() == Some(&branch));
-        let existing = matches.next();
-        ensure!(
-            matches.next().is_none(),
-            "multiple worktrees have branch {branch}"
-        );
+        let existing = Self::existing(&trees, &branch)?;
         let created = existing.is_none();
         let mut prewarmed = false;
         let new_tree;

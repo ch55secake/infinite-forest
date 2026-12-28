@@ -111,6 +111,17 @@ impl Server {
     }
 
     #[tool(
+        description = "Recover a current path and assignment for the original branch and session. Never creates or reserves a checkout."
+    )]
+    async fn recover(
+        &self,
+        Parameters(request): Parameters<crate::workspace::Recover>,
+    ) -> CallToolResult {
+        let repo = self.0.clone();
+        respond(move || repo.recover(request)).await
+    }
+
+    #[tool(
         description = "Grow an assigned sparse checkout in place. Supply directories to add, or all: true for the full checkout."
     )]
     async fn expand(&self, Parameters(request): Parameters<Expand>) -> CallToolResult {
