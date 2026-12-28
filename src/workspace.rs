@@ -20,6 +20,7 @@ use crate::{
     review::{self, Review, Reviewed},
 };
 
+pub(crate) mod codex;
 mod pool;
 mod run;
 mod transfer;
