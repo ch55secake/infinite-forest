@@ -21,8 +21,10 @@ use crate::{
 };
 
 mod pool;
+mod run;
 mod transfer;
 pub use pool::Prewarm;
+pub use run::Run;
 pub use transfer::Move;
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
@@ -451,6 +453,7 @@ impl Workspaces {
                 writer.session == session,
                 "{branch} is busy in another session"
             );
+            run::check_stopped(&admin)?;
             ensure!(
                 incoming.is_some() || writer.base == base,
                 "retry with the original base"
@@ -523,7 +526,12 @@ impl Workspaces {
 
     pub fn release(&self, request: Release) -> Result<Released> {
         let _lock = self.repo.lock()?;
+        self.release_locked(request)
+    }
+
+    fn release_locked(&self, request: Release) -> Result<Released> {
         let (tree, admin, mut record) = self.assigned(&request.assignment)?;
+        run::check_stopped(&admin)?;
         record.writer = None;
         record.save(&admin)?;
         Ok(Released {

@@ -66,6 +66,8 @@ enum Command {
     Acquire(Acquire),
     /// Look up an existing assignment without claiming or creating a checkout.
     Recover(workspace::Recover),
+    /// Run a foreground command in an assigned checkout, then release it.
+    Run(workspace::Run),
     /// Add directories to an assigned sparse worktree, or expand it with --all.
     Expand(Expand),
     /// End an assignment, keeping the checkout and all local files.
@@ -166,7 +168,7 @@ fn print_volume(id: u64, volume: Volume) {
     }
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli) -> Result<ExitCode> {
     if matches!(cli.command, Command::Cache) {
         let vars = cache::environment()?;
         if cli.json {
@@ -176,11 +178,18 @@ fn run(cli: Cli) -> Result<()> {
                 println!("export {key}={}", fleet::quote(&value));
             }
         }
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     let workspaces = Workspaces::open(&cli.directory, cli.root)?;
     match cli.command {
         Command::Cache => unreachable!(),
+        Command::Run(request) => {
+            anyhow::ensure!(
+                !cli.json,
+                "run passes through the command's output; omit --json"
+            );
+            return workspaces.run(request);
+        }
         Command::Move(request) => {
             let receipt = workspaces.move_to(request)?;
             if cli.json {
@@ -381,19 +390,20 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Mcp => mcp::serve(workspaces)?,
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let json = cli.json;
-    if let Err(error) = run(cli) {
-        if json {
-            eprintln!("{}", json!({"error": format!("{error:#}")}));
-        } else {
-            eprintln!("{BIN_NAME}: {error:#}");
-        }
-        return ExitCode::FAILURE;
+    let error = match run(cli) {
+        Ok(code) => return code,
+        Err(error) => error,
+    };
+    if json {
+        eprintln!("{}", json!({"error": format!("{error:#}")}));
+    } else {
+        eprintln!("{BIN_NAME}: {error:#}");
     }
-    ExitCode::SUCCESS
+    ExitCode::FAILURE
 }

@@ -58,8 +58,7 @@ pub struct Target<'a> {
     create: bool,
 }
 
-pub(crate) fn git(directory: &Path) -> Command {
-    let mut cmd = Command::new("git");
+pub(crate) fn clear_environment(cmd: &mut Command) {
     // A hook or an agent may have inherited a different worktree's environment.
     for key in [
         "GIT_DIR",
@@ -71,6 +70,11 @@ pub(crate) fn git(directory: &Path) -> Command {
     ] {
         cmd.env_remove(key);
     }
+}
+
+pub(crate) fn git(directory: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    clear_environment(&mut cmd);
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .args(["--no-optional-locks", "-C"])
         .arg(directory);
