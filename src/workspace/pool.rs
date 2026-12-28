@@ -243,10 +243,7 @@ impl Workspaces {
                     && !pool.ready.contains(&slot.path)
                     && !pool.unavailable.contains(&slot.path)
                 {
-                    return Ok(Some(format!(
-                        "checkout pending at {}",
-                        slot.path.display()
-                    )));
+                    return Ok(Some(format!("checkout pending at {}", slot.path.display())));
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
