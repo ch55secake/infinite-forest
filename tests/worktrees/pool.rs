@@ -1,5 +1,37 @@
 use super::*;
 
+#[test]
+fn storage_pressure_pauses_adaptive_work_but_never_blocks_a_claim() {
+    let repo = Repo::new();
+    let config = repo.main.join(".git/infinite-forest-hosts.json");
+    let preview = || repo.run(&["prewarm", "--adaptive", "--preview"]);
+    let refill = || repo.run(&["prewarm", "--adaptive"]);
+    repo.run(ACQUIRE);
+    fs::write(&config, r#"{"min_free_gib":18446744073709551615}"#).unwrap();
+    let low = preview();
+    assert_eq!(low["requested"], 1);
+    assert_eq!(low["planned"], 0);
+    assert!(low["paused"].as_str().unwrap().contains("free space"));
+    assert_eq!(refill()["created"], 0);
+    fs::write(&config, r#"{"min_free_gib":0}"#).unwrap();
+    assert_eq!(preview()["planned"], 1);
+    let first = refill();
+    let old = first["head"].as_str().unwrap();
+    let slot = Path::new(first["ready"][0].as_str().unwrap());
+    expire_demand(&repo, old);
+    fs::write(repo.main.join("tracked"), "next").unwrap();
+    repo.commit();
+    repo.run(&["acquire", "next", "--session", "b"]);
+    fs::write(&config, r#"{"budget_gib":0,"min_free_gib":0}"#).unwrap();
+    let over = preview();
+    assert!(over["would_refresh"].is_null());
+    assert!(refill()["paused"].as_str().unwrap().contains("budget"));
+    assert_eq!(git(slot, &["rev-parse", "HEAD"]).trim(), old);
+    let hit = repo.run(&["acquire", "previous", "--session", "c", "--base", old]);
+    assert_eq!(hit["path"], json!(slot));
+    assert_eq!(hit["prewarmed"], true);
+}
+
 fn expire_demand(repo: &Repo, head: &str) {
     let path = repo.main.join(".git/infinite-forest-demand-v1.json");
     let mut samples: Vec<Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

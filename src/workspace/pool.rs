@@ -12,7 +12,7 @@ use tempfile::NamedTempFile;
 
 use super::{RECORD_FILE, Workspaces};
 use crate::git::{Checkout, Target, Worktree, bytes, check_idle, checkout, git, output};
-use crate::parallel;
+use crate::{parallel, storage};
 
 pub(super) mod demand;
 use demand::Demand;
@@ -55,6 +55,8 @@ pub struct Pool {
     pub would_refresh: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refreshed: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
 }
 
 impl Pool {
@@ -234,6 +236,7 @@ impl Workspaces {
             planned: None,
             would_refresh: Vec::new(),
             refreshed: Vec::new(),
+            paused: None,
         };
         self.inspect_pool(&trees, &root, &mut pool);
         if let Some(demand) = &pool.adaptive
@@ -298,7 +301,15 @@ impl Workspaces {
 
     pub fn prewarm(&self, request: &Prewarm) -> Result<Pool> {
         if request.preview {
-            let (_, _, mut pool) = self.plan_pool(request)?;
+            let (_, root, mut pool) = self.plan_pool(request)?;
+            if request.adaptive && (pool.additions() > 0 || !pool.would_refresh.is_empty()) {
+                pool.paused = storage::refill_pressure(&self.repo, &root)?;
+            }
+            if pool.paused.is_some() {
+                pool.would_refresh.clear();
+                pool.planned = Some(0);
+                return Ok(pool);
+            }
             pool.planned = Some(pool.additions());
             return Ok(pool);
         }
@@ -314,10 +325,18 @@ impl Workspaces {
         let (target, root, mut pool) = self.plan_pool(request)?;
         // Bound this pass even when agents keep taking slots as we build.
         let missing = pool.additions();
-        for path in std::mem::take(&mut pool.would_refresh) {
-            self.refresh(&root, &path, &mut pool)?;
-        }
-        for _ in 0..missing {
+        let refresh = std::mem::take(&mut pool.would_refresh);
+        for i in 0..refresh.len() + missing {
+            if request.adaptive {
+                pool.paused = storage::refill_pressure(&self.repo, &root)?;
+                if pool.paused.is_some() {
+                    break;
+                }
+            }
+            if let Some(path) = refresh.get(i) {
+                self.refresh(&root, path, &mut pool)?;
+                continue;
+            }
             let slot = Slot::reserve(
                 Self::destination(&root, "pool"),
                 &target.head,

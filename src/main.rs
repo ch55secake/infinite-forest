@@ -426,7 +426,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                                 eprintln!("Skipped: {}", path.display());
                             }
                         }
-                        if pool.ready.len() + pool.would_refresh.len() + pool.planned.unwrap_or(0)
+                        if let Some(reason) = &pool.paused {
+                            eprintln!("Adaptive refill paused: {reason}.");
+                        } else if pool.ready.len()
+                            + pool.would_refresh.len()
+                            + pool.planned.unwrap_or(0)
                             < pool.requested
                         {
                             eprintln!("Pool below target. Slots may have been claimed or skipped.");

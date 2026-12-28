@@ -419,6 +419,35 @@ pub fn report(repo: &Repository, request: &Storage) -> Result<Report> {
     Ok(report)
 }
 
+// Check the volume where the next checkout would actually live. The common
+// case is a single statvfs; only an explicit workspace budget needs a scan.
+pub(crate) fn refill_pressure(repo: &Repository, root: &Path) -> Result<Option<String>> {
+    let config = Config::load(repo)?;
+    let minimum = config.min_free_gib.unwrap_or(5);
+    let fs = rustix::fs::statvfs(root)?;
+    if fs.f_bavail.saturating_mul(fs.f_frsize) <= minimum.saturating_mul(1 << 30) {
+        return Ok(Some(format!("at or below {minimum} GiB of free space")));
+    }
+    if let Some(budget) = config.budget_gib {
+        let device = root.metadata()?.dev();
+        let report = scan(repo, None, &config, false, false)?;
+        let allocated = report.volumes.get(&device).map_or(0, |v| v.allocated_bytes);
+        if allocated >= budget.saturating_mul(1 << 30) {
+            return Ok(Some(format!("reached {budget} GiB workspace budget")));
+        }
+        if report.worktrees.iter().any(|row| {
+            !row.tree.bare
+                && !row.tree.missing
+                && (row.error.is_some()
+                    || (row.device == Some(device)
+                        && row.usage.as_ref().is_some_and(|u| u.skipped > 0)))
+        }) {
+            return Ok(Some("incomplete workspace measurement".to_string()));
+        }
+    }
+    Ok(None)
+}
+
 fn scan(
     repo: &Repository,
     branch: Option<&str>,

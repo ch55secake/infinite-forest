@@ -136,6 +136,14 @@ clean, detached adaptive slot whose old commit has no recent demand.
 `--preview` lists these paths separately. Fixed-count slots, edited or
 locked checkouts and previously assigned branches are never repurposed.
 
+Before each adaptive refill or refresh, `inforest` checks free space on
+the worktree volume. At 5 GiB or less it pauses. Set `min_free_gib` in
+[repository settings](#repository-settings) to change that threshold.
+Setting `budget_gib` also checks current workspace allocation and pauses
+at the budget or on an incomplete measurement. These are live checks, not
+a reservation of the space a checkout might need. Existing slots can
+still be assigned.
+
 `acquire` uses a clean worktree under the same root at the exact starting
 commit, or creates one if none matches. Sparse requests, `--no-copy-on-write`
 and incoming SSH transfers bypass the pool. Released worktrees stay with
