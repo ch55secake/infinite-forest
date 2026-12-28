@@ -40,6 +40,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(hide = true)]
+    CodexHook,
     /// List all Git worktrees, including ones created by other tools.
     List(fleet::List),
     /// Show local assignment counts, mean checkout times and cache hits.
@@ -171,6 +173,10 @@ fn print_volume(id: u64, volume: Volume) {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    if matches!(cli.command, Command::CodexHook) {
+        workspace::codex::hook()?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if matches!(cli.command, Command::Cache) {
         let vars = cache::environment()?;
         if cli.json {
@@ -184,7 +190,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     let workspaces = Workspaces::open(&cli.directory, cli.root)?;
     match cli.command {
-        Command::Cache => unreachable!(),
+        Command::CodexHook | Command::Cache => unreachable!(),
         Command::Stats => {
             let stats = workspaces.stats()?;
             if cli.json {
