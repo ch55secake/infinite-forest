@@ -205,18 +205,19 @@ Require the recognized Cargo profile layout, exclusive Cargo locks and
 exclusive POSIX locks on rustc's completed incremental sessions. A working
 session, missing lock, unknown entry or incomplete scan rules out cleanup.
 
-Bind the plan ID to the branch, commit, physical checkout, atomically replaced
+Bind the plan ID to the branch, commit, physical checkout, Git index,
 assignment record and the ordered session, lock and file metadata. This ID
 detects changes; it doesn't grant ownership or contain paths to remove.
 Recheck locally with the assignment lock held. Only recognized rustc indexes
 and native object files in `target/debug/incremental` qualify. Reject indexes
 linked outside the plan. A native object can also be linked into debug output;
 keep those other names and count bytes only when removing the last link.
-Open each component relative to a directory descriptor without following
-symlinks. Unlink verified names
-individually, then remove only empty session directories. A failure can leave
-a partial cache; it never triggers recursive deletion. Leave Git registration,
-locks, dependency outputs and final artifacts in place.
+Check the ELF or Mach-O file type so executables and libraries can't pass as
+object files. Open each component relative to a directory descriptor without
+following symlinks. Unlink verified names individually, then remove only
+empty session directories. A failure can leave a partial cache; it never
+triggers recursive deletion. Leave Git registration, locks, dependency
+outputs and final artifacts in place.
 
 Bind the effective storage limits into the plan. Under a free-space limit,
 rank by private bytes first and sample free space again just before removal.
