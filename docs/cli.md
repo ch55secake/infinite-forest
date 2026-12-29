@@ -116,6 +116,21 @@ keep claiming worktrees during a refill, so fewer may be ready when it finishes.
 Add `--watch` to refill every five seconds in the foreground. Stop with Ctrl-C.
 With `--json`, watch mode prints one object per change.
 
+Use `--adaptive` to follow local demand. Preview the decision or keep
+the pool filled while you work:
+
+```sh
+inforest prewarm --adaptive --preview
+inforest prewarm --adaptive --watch
+```
+
+Each new full checkout at the same commit and worktree root counts once,
+including pool hits. The target follows starts in the last two minutes,
+capped by `--count` (default two). After a burst, one checkout stays in
+demand for 30 minutes. With no recent demand the target is zero. A lower
+target stops refills; it never removes worktrees. `--preview` also works
+with a fixed count and writes no files.
+
 `acquire` uses a clean worktree under the same root at the exact starting
 commit, or creates one if none matches. Sparse requests, `--no-copy-on-write`
 and incoming SSH transfers bypass the pool. Released worktrees stay with

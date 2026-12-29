@@ -54,6 +54,13 @@ registration after hooks and retire the marker before recording the writer.
 External worktrees and released branches cannot become slots. Never reset or
 clean an unsuitable worktree.
 
+Adaptive refills use the last 64 eligible starts in the past 30 minutes.
+Record only the resolved commit, root device and inode, timestamp and pool
+hit in `infinite-forest-demand-v1.json` in the common Git directory. Retries,
+branch reuse, sparse checkouts, transfers and requests that bypass sharing
+do not count. A missing history starts cold. A failed observation cannot
+invalidate a successful assignment.
+
 ## Small checkouts
 
 For a sparse request, validate directories at the selected commit, register

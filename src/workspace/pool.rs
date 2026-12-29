@@ -14,6 +14,9 @@ use super::{RECORD_FILE, Workspaces};
 use crate::git::{Checkout, Target, Worktree, bytes, check_idle, checkout, git};
 use crate::parallel;
 
+pub(super) mod demand;
+use demand::Demand;
+
 const SLOT_FILE: &str = "infinite-forest-pool-v1.json";
 const LIMIT: usize = 8;
 
@@ -21,12 +24,20 @@ const LIMIT: usize = 8;
 #[group(skip)]
 #[serde(deny_unknown_fields)]
 pub struct Prewarm {
-    /// Number of ready checkouts to keep at this revision (1-8, default 2).
+    /// Number of ready checkouts, or the adaptive ceiling (1-8, default 2).
     #[arg(long)]
     count: Option<usize>,
     /// Prepare full checkouts of this commit (default HEAD).
     #[arg(long)]
     base: Option<String>,
+    /// Size the pool using recent local demand for this commit and root.
+    #[arg(long)]
+    #[serde(default)]
+    adaptive: bool,
+    /// Show the current pool and proposed refill without making changes.
+    #[arg(long)]
+    #[serde(default)]
+    preview: bool,
 }
 
 #[derive(Serialize, PartialEq)]
@@ -36,6 +47,18 @@ pub struct Pool {
     pub created: usize,
     pub ready: Vec<PathBuf>,
     pub unavailable: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adaptive: Option<Demand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned: Option<usize>,
+}
+
+impl Pool {
+    fn shortfall(&self) -> usize {
+        self.requested
+            .saturating_sub(self.ready.len())
+            .min(LIMIT.saturating_sub(self.ready.len() + self.unavailable.len()))
+    }
 }
 
 // The marker lives in the linked registration. A detached HEAD alone never
@@ -148,12 +171,42 @@ impl Workspaces {
         }
     }
 
-    pub fn prewarm(&self, request: &Prewarm) -> Result<Pool> {
-        let requested = request.count.unwrap_or(2);
+    fn plan_pool(&self, request: &Prewarm) -> Result<(Target<'static>, PathBuf, Pool)> {
+        let limit = request.count.unwrap_or(2);
         ensure!(
-            (1..=LIMIT).contains(&requested),
+            (1..=LIMIT).contains(&limit),
             "choose a count from 1 to {LIMIT}"
         );
+        let trees = self.repo.worktrees()?;
+        ensure!(
+            matches!(checkout(self.repo.directory())?, Checkout::Full),
+            "prewarm from a full checkout"
+        );
+        let target = self.repo.target(None, request.base.as_deref())?;
+        let root = self.root(&trees, !request.preview && !request.adaptive)?;
+        let adaptive = request
+            .adaptive
+            .then(|| Demand::read(&self.repo, &root, &target.head, limit))
+            .transpose()?;
+        let mut pool = Pool {
+            head: target.head.clone(),
+            requested: adaptive.as_ref().map_or(limit, Demand::target),
+            created: 0,
+            ready: Vec::new(),
+            unavailable: Vec::new(),
+            adaptive,
+            planned: None,
+        };
+        self.inspect_pool(&trees, &root, &mut pool);
+        Ok((target, root, pool))
+    }
+
+    pub fn prewarm(&self, request: &Prewarm) -> Result<Pool> {
+        if request.preview {
+            let (_, _, mut pool) = self.plan_pool(request)?;
+            pool.planned = Some(pool.shortfall());
+            return Ok(pool);
+        }
         // Only refillers wait on this lock. Always take it before the
         // assignment lock so queued watchers cannot block other clients.
         let refill = fs::File::options()
@@ -162,25 +215,9 @@ impl Workspaces {
             .open(self.repo.common().join("infinite-forest-prewarm.lock"))?;
         refill.lock()?;
         let mut lock = self.repo.lock()?;
-        let trees = self.repo.worktrees()?;
-        ensure!(
-            matches!(checkout(self.repo.directory())?, Checkout::Full),
-            "prewarm from a full checkout"
-        );
-        let target = self.repo.target(None, request.base.as_deref())?;
-        let root = self.root(&trees)?;
-        let mut pool = Pool {
-            head: target.head.clone(),
-            requested,
-            created: 0,
-            ready: Vec::new(),
-            unavailable: Vec::new(),
-        };
-        self.inspect_pool(&trees, &root, &mut pool);
+        let (target, root, mut pool) = self.plan_pool(request)?;
         // Bound this pass even when agents keep taking slots as we build.
-        let missing = requested
-            .saturating_sub(pool.ready.len())
-            .min(LIMIT.saturating_sub(pool.ready.len() + pool.unavailable.len()));
+        let missing = pool.shortfall();
         for _ in 0..missing {
             let slot = Slot::reserve(Self::destination(&root, "pool"), &target.head)?;
             drop(lock);
@@ -212,7 +249,7 @@ impl Workspaces {
             slot.publish(&admin)?;
             pool.ready.push(slot.path);
             pool.created += 1;
-            if pool.ready.len() >= requested {
+            if pool.ready.len() >= pool.requested {
                 break;
             }
         }

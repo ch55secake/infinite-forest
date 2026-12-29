@@ -116,7 +116,9 @@ network `origin` (or `null`), live `worktrees` and `unavailable` registrations.
 Always keep the host with a path. A remote path is for that machine only.
 
 `prewarm` returns `head`, `requested`, `created` and the `ready` and
-`unavailable` paths. `release` returns `path` and `branch`.
+`unavailable` paths. With `adaptive`, the result includes the `recent`
+starts, `hits`, two-minute `burst` and `limit`. `preview` adds the number
+of `planned` checkouts without creating any. `release` returns `path` and `branch`.
 
 ## MCP over stdio
 
@@ -153,6 +155,7 @@ base without claiming an idle branch. Tool failures set
 | `fleet` | `{"branch":"fix/login","session":"agent-42"}` |
 | `fleet` | `{"pr":"owner/app#42"}` |
 | `prewarm` | `{"count":2,"base":"origin/main"}` |
+| `prewarm` | `{"adaptive":true,"preview":true}` |
 | `acquire` | `{"branch":"docs/setup","session":"agent-43","sparse":["docs"]}` |
 | `expand` | `{"assignment":"<saved ID>","directories":["src","tests"]}` |
 | `review` | `{"revision":"HEAD","file":"README.md"}` |

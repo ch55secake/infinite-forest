@@ -1,6 +1,103 @@
 use super::*;
 
 #[test]
+fn previews_leave_git_and_the_worktree_root_untouched() {
+    let repo = Repo::new();
+    let listing = || git(&repo.main, &["worktree", "list", "--porcelain"]);
+    let before = listing();
+    let plan = repo.run(&["prewarm", "--preview"]);
+    assert_eq!(plan["planned"], 2);
+    assert_eq!(plan["created"], 0);
+    let (mut server, mut call) = mcp(&repo);
+    let adaptive = call(3, "prewarm", json!({"adaptive":true, "preview":true}));
+    assert_eq!(adaptive["structuredContent"]["planned"], 0);
+    assert_eq!(adaptive["structuredContent"]["requested"], 0);
+    drop(call);
+    assert!(server.wait().unwrap().success());
+    assert!(!repo.root.exists());
+    assert_eq!(listing(), before);
+    assert!(!fs::read_dir(repo.main.join(".git")).unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("infinite-forest")
+    }));
+}
+
+#[test]
+fn adaptive_targets_follow_eligible_starts_at_the_same_commit_and_root() {
+    let repo = Repo::with_directories();
+    let preview = || repo.run(&["prewarm", "--adaptive", "--preview", "--count", "4"]);
+    repo.run(&["acquire", "sparse", "--session", "a", "--sparse", "docs"]);
+    repo.run(&["acquire", "full", "--session", "b", "--no-copy-on-write"]);
+    repo.run(&["acquire", "old", "--session", "c", "--base", "HEAD~1"]);
+    assert_eq!(preview()["requested"], 0);
+    assert_eq!(
+        repo.run(&["prewarm", "--adaptive", "--preview", "--base", "HEAD~1"])["requested"],
+        1
+    );
+    let claim = repo.run(ACQUIRE);
+    repo.run(ACQUIRE);
+    repo.reject(COMPETE);
+    repo.run(&["release", claim["assignment"].as_str().unwrap()]);
+    repo.run(COMPETE);
+    assert_eq!(
+        preview()["adaptive"],
+        json!({"recent":1,"burst":1,"hits":0,"limit":4})
+    );
+    let first = repo.run(&["prewarm", "--adaptive"]);
+    assert_eq!(first["created"], 1);
+    let hit = repo.run(&["acquire", "next", "--session", "opencode:private"]);
+    assert_eq!(hit["path"], first["ready"][0]);
+    assert_eq!(
+        preview()["adaptive"],
+        json!({"recent":2,"burst":2,"hits":1,"limit":4})
+    );
+    repo.run(&["acquire", "third", "--session", "a"]);
+    assert_eq!(preview()["requested"], 3);
+    assert_eq!(repo.run(&["prewarm", "--adaptive"])["created"], 2);
+    let other = repo.root.with_file_name("other root");
+    let out = command(env!("CARGO_BIN_EXE_inforest"))
+        .arg("-C")
+        .arg(&repo.main)
+        .arg("--root")
+        .arg(&other)
+        .args(["--json", "prewarm", "--adaptive", "--preview"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&success(out)).unwrap()["requested"],
+        0
+    );
+    assert!(!other.exists());
+    let path = repo.main.join(".git/infinite-forest-demand-v1.json");
+    let data = fs::read_to_string(&path).unwrap();
+    assert!(
+        !data.contains("private")
+            && !data.contains("feature/test")
+            && !data.contains("agent checkouts")
+    );
+    let mut samples = serde_json::from_str::<Vec<Value>>(&data).unwrap();
+    let now = samples.last().unwrap()["at"].as_u64().unwrap();
+    for s in &mut samples {
+        s["at"] = json!(now - 300);
+    }
+    fs::write(&path, serde_json::to_vec(&samples).unwrap()).unwrap();
+    assert_eq!(preview()["requested"], 1);
+    for s in &mut samples {
+        s["at"] = json!(now - 3600);
+    }
+    fs::write(&path, serde_json::to_vec(&samples).unwrap()).unwrap();
+    let quiet = repo.run(&["prewarm", "--adaptive"]);
+    assert_eq!(quiet["requested"], 0);
+    assert_eq!(quiet["ready"].as_array().unwrap().len(), 2);
+    fs::write(&path, "broken").unwrap();
+    let another = repo.run(&["acquire", "after", "--session", "c"]);
+    assert_eq!(another["prewarmed"], true);
+    assert_eq!(fs::read(path).unwrap(), b"broken");
+}
+
+#[test]
 fn a_refill_allows_claims_and_only_publishes_completed_slots() {
     use std::os::unix::fs::PermissionsExt;
 
