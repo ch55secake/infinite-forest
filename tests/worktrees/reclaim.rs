@@ -197,3 +197,36 @@ fn reclaim_counts_links_between_sessions_once_and_rejects_unknown_activity() {
     assert!(!session.exists());
     assert!(!other.exists());
 }
+
+#[test]
+fn reclaim_rechecks_limits_and_honors_only_the_reviewed_overrides() {
+    let (repo, _, session) = fixture();
+    let config = repo.main.join(".git/infinite-forest-hosts.json");
+    let unrestricted = plan(&repo);
+    fs::write(&config, r#"{"budget_gib":0}"#).unwrap();
+    let over = plan(&repo);
+    repo.reject(&["reclaim", &unrestricted]);
+    fs::write(&config, r#"{"budget_gib":10,"min_free_gib":0}"#).unwrap();
+    let within = repo.run(&["optimize", "--preview"]);
+    let candidate = &within["candidates"][0];
+    assert!(candidate["reclaim"].is_null());
+    assert_eq!(candidate["protected"], "volume is within storage limits");
+    repo.reject(&["reclaim", &over]);
+    let constrained = repo.run(&["optimize", "--preview", "--budget-gib", "0"]);
+    let id = constrained["candidates"][0]["reclaim"]["id"]
+        .as_str()
+        .unwrap();
+    repo.reject(&["reclaim", id]);
+    repo.reject(&["reclaim", id, "--budget-gib", "0", "--min-free-gib", "1"]);
+    let held = fs::File::open(repo.main.join(".git/infinite-forest-reclaim.lock")).unwrap();
+    held.lock().unwrap();
+    repo.reject(&["reclaim", id, "--budget-gib", "0"]);
+    drop(held);
+    assert!(session.is_dir());
+    let (mut server, mut call) = mcp(&repo);
+    let result = call(3, "reclaim", json!({"plan":id,"budget_gib":0}));
+    assert_eq!(result["structuredContent"]["removed"]["id"], id, "{result}");
+    assert!(!session.exists());
+    drop(call);
+    assert!(server.wait().unwrap().success());
+}

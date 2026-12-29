@@ -301,18 +301,12 @@ impl Workspaces {
     }
 
     pub fn optimize(&self, request: Optimize) -> Result<Scope<Preview>> {
-        let budget = request.budget_gib.map(|n| n.to_string());
-        let free = request.min_free_gib.map(|n| n.to_string());
+        let overrides = request.overrides();
         let mut args = vec!["optimize", "--preview"];
         if request.incremental {
             args.push("--incremental");
         }
-        if let Some(value) = budget.as_deref() {
-            args.extend(["--budget-gib", value]);
-        }
-        if let Some(value) = free.as_deref() {
-            args.extend(["--min-free-gib", value]);
-        }
+        args.extend(overrides.iter().map(String::as_str));
         let preview = storage::preview(&self.repo, &request)?;
         Scope::collect(&self.repo, request.all_hosts, preview, &args)
     }

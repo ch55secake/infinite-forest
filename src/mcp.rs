@@ -92,7 +92,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Delete only the rustc incremental sessions in one local optimize preview's reclaim.id. Rechecks the idle checkout and locks. Keeps the Git worktree and final artifacts."
+        description = "Delete only the rustc incremental sessions in one local optimize preview's reclaim.id. Repeat any budget overrides. Rechecks limits, ownership and locks. Keeps the Git worktree and final artifacts."
     )]
     async fn reclaim(
         &self,

@@ -212,11 +212,19 @@ Recheck locally with the assignment lock held. Only recognized rustc indexes
 and native object files in `target/debug/incremental` qualify. Reject indexes
 linked outside the plan. A native object can also be linked into debug output;
 keep those other names and count bytes only when removing the last link.
-Open each component relative
-to a directory descriptor without following symlinks. Unlink verified names
+Open each component relative to a directory descriptor without following
+symlinks. Unlink verified names
 individually, then remove only empty session directories. A failure can leave
 a partial cache; it never triggers recursive deletion. Leave Git registration,
 locks, dependency outputs and final artifacts in place.
+
+Bind the effective storage limits into the plan. Under a free-space limit,
+rank by private bytes first and sample free space again just before removal.
+A workspace budget requires a fresh scan across registrations to account
+for hard links. Serialize cleanups separately so two calls cannot use the
+same shortfall. Acquire the assignment lock only for final revalidation and
+removal. A configured limit is a condition on an explicit cleanup, never a
+trigger for background deletion.
 
 ## Next milestones
 
