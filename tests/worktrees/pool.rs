@@ -108,6 +108,75 @@ fn automatic_refills_are_local_nonblocking_and_follow_the_resolved_base() {
 }
 
 #[test]
+fn adaptive_refills_skip_gitlinks_before_allocating_a_slot() {
+    let repo = Repo::new();
+    let oid = git(&repo.main, &["rev-parse", "HEAD"]);
+    let entry = format!("160000,{},vendor/library", oid.trim());
+    git(
+        &repo.main,
+        &["update-index", "--add", "--cacheinfo", &entry],
+    );
+    git(
+        &repo.main,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-m",
+            "gitlink",
+        ],
+    );
+    repo.run(ACQUIRE);
+    let before = git(&repo.main, &["worktree", "list", "--porcelain"]);
+    let plan = repo.run(&["prewarm", "--adaptive", "--preview"]);
+    assert_eq!(plan["planned"], 0);
+    assert!(plan["paused"].as_str().unwrap().contains("submodules"));
+    let report = repo.run(&["prewarm", "--adaptive"]);
+    assert_eq!(report["paused"], plan["paused"]);
+    assert_eq!(
+        git(&repo.main, &["worktree", "list", "--porcelain"]),
+        before
+    );
+}
+
+#[test]
+fn a_failed_adaptive_checkout_stops_further_allocations_until_inspected() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = Repo::new();
+    repo.run(ACQUIRE);
+    let hook = repo.main.join(".git/hooks/post-checkout");
+    fs::write(&hook, "#!/bin/sh\necho keep >ignored\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    repo.reject(&["prewarm", "--adaptive"]);
+    fs::remove_file(hook).unwrap();
+    let listing = git(&repo.main, &["worktree", "list", "--porcelain"]);
+    let slot = fs::read_dir(&repo.root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.join("ignored").exists())
+        .unwrap();
+    let stopped = repo.run(&["prewarm", "--adaptive"]);
+    assert_eq!(stopped["created"], 0);
+    assert!(
+        stopped["paused"]
+            .as_str()
+            .unwrap()
+            .contains(slot.to_str().unwrap())
+    );
+    assert_eq!(
+        git(&repo.main, &["worktree", "list", "--porcelain"]),
+        listing
+    );
+    assert_eq!(fs::read(slot.join("ignored")).unwrap(), b"keep\n");
+    fs::remove_file(slot.join("ignored")).unwrap();
+    git(&repo.main, &["worktree", "remove", slot.to_str().unwrap()]);
+    assert_eq!(repo.run(&["prewarm", "--adaptive"])["created"], 1);
+}
+
+#[test]
 fn storage_pressure_pauses_adaptive_work_but_never_blocks_a_claim() {
     let repo = Repo::new();
     let config = repo.main.join(".git/infinite-forest-hosts.json");

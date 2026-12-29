@@ -68,6 +68,12 @@ its standard streams and process group. Coalesce queued requests for the same
 root and commit. A waiting worker reads the latest demand and setting before working.
 Failures never affect the original receipt. There is no automatic SSH work.
 
+Reserve each new adaptive path in the common Git directory before calling
+Git. Clear the reservation when the linked slot is published. A failed hook
+or interrupted checkout can leave files behind; pause further adaptive
+allocations in that root while the unpublished path exists. The reservation
+alone never authorizes a claim.
+
 Before creating more slots, an adaptive refill can reuse a detached slot
 created by a previous adaptive refill at a now quiet commit. Recheck the
 marker, original revision, demand, index and files under the writer lock.

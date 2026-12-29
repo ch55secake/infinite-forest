@@ -158,6 +158,11 @@ at the budget or on an incomplete measurement. These are live checks, not
 a reservation of the space a checkout might need. Existing slots can
 still be assigned.
 
+Adaptive refills skip commits containing submodules. If a pending path
+persists after a refill stops, inspect it with `git worktree list` and
+`git status` before retrying. Keep any files you need. Moving the checkout
+elsewhere or removing it with Git allows refills to resume.
+
 `acquire` uses a clean worktree under the same root at the exact starting
 commit, or creates one if none matches. Sparse requests, `--no-copy-on-write`
 and incoming SSH transfers bypass the pool. Released worktrees stay with
