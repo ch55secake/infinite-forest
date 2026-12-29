@@ -123,6 +123,13 @@ fn stale_plans_cannot_cross_assignments_or_build_and_git_locks() {
     repo.reject(&apply);
     let fresh = plan(&repo);
     assert_ne!(id, fresh);
+    git(
+        &path,
+        &["add", "-f", session.join("dep-graph.bin").to_str().unwrap()],
+    );
+    git(&path, &["reset", "HEAD", "--", "target"]);
+    repo.reject(&["reclaim", &fresh]);
+    let fresh = plan(&repo);
     fs::write(session.join("dep-graph.bin"), b"RSIC\0\0changed").unwrap();
     repo.reject(&["reclaim", &fresh]);
     assert_eq!(
@@ -156,6 +163,13 @@ fn unknown_files_links_and_edits_block_cleanup() {
     fs::write(&index, "notes").unwrap();
     protected();
     fs::write(&index, "RSIC\0\0new").unwrap();
+    let object = session.join("02q78jtwpgeucn56lwuycllgf.o");
+    let mut executable = [0; 18];
+    executable[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    executable[16] = 2;
+    fs::write(&object, executable).unwrap();
+    protected();
+    fs::remove_file(object).unwrap();
     let id = plan(&repo);
     fs::write(path.join("tracked"), "editing").unwrap();
     repo.reject(&["reclaim", &id]);
@@ -178,7 +192,10 @@ fn reclaim_counts_links_between_sessions_once_and_rejects_unknown_activity() {
         fs::hard_link(entry.path(), other.join(entry.file_name())).unwrap();
     }
     let debug_output = path.join("target/debug/deps/fixture.o");
-    fs::write(&debug_output, b"\x7fELFdebug data").unwrap();
+    let mut object = [0; 18];
+    object[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    object[16] = 1;
+    fs::write(&debug_output, object).unwrap();
     fs::hard_link(&debug_output, session.join("02q78jtwpgeucn56lwuycllgf.o")).unwrap();
     let id = plan(&repo);
     let artifact = path.join("target/debug/.cargo-artifact-lock");
@@ -193,7 +210,7 @@ fn reclaim_counts_links_between_sessions_once_and_rejects_unknown_activity() {
     assert_eq!(result["removed"]["sessions"], 2);
     assert_eq!(result["removed"]["size"]["files"], 3);
     assert_eq!(result["removed"]["retained_objects"], 1);
-    assert_eq!(fs::read(debug_output).unwrap(), b"\x7fELFdebug data");
+    assert_eq!(fs::read(debug_output).unwrap(), object);
     assert!(!session.exists());
     assert!(!other.exists());
 }

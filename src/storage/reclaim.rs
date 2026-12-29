@@ -118,17 +118,24 @@ const INDEXES: [&str; 3] = ["dep-graph.bin", "query-cache.bin", "work-products.b
 
 fn compiler_file(dir: &File, name: &str) -> Result<Metadata> {
     let mut file = open(dir, name, OFlags::RDONLY)?;
-    let mut magic = [0; 4];
-    file.read_exact(&mut magic)?;
+    let meta = file.metadata()?;
+    let mut header = [0; 18];
     let recognized = if INDEXES.contains(&name) {
-        &magic == b"RSIC"
+        file.read_exact(&mut header[..4])?;
+        &header[..4] == b"RSIC"
     } else {
-        // Native codegen units on Linux and macOS.
+        // Executables and shared libraries have the same magic. Require
+        // ET_REL (ELF) or MH_OBJECT (little-endian 64-bit Mach-O).
+        file.read_exact(&mut header)?;
         name.strip_suffix(".o").is_some_and(|id| base36(id, 25))
-            && matches!(&magic, b"\x7fELF" | b"\xcf\xfa\xed\xfe")
+            && match &header[..4] {
+                b"\x7fELF" => matches!((header[5], &header[16..]), (1, [1, 0]) | (2, [0, 1])),
+                b"\xcf\xfa\xed\xfe" => header[12..16] == [1, 0, 0, 0],
+                _ => false,
+            }
     };
     ensure!(recognized, "unrecognized incremental file: {name}");
-    Ok(file.metadata()?)
+    Ok(meta)
 }
 
 struct Session {
@@ -149,6 +156,10 @@ fn stamp(meta: &Metadata) -> (u64, u64, Stamp) {
     (meta.dev(), meta.ino(), Stamp::from(meta))
 }
 
+fn identity(idle: &workspace::Idle) -> impl Hash + PartialEq {
+    (stamp(&idle.record), stamp(&idle.index))
+}
+
 // A lookup hint so a local cleanup needn't reopen every other Cargo cache.
 fn key(tree: &Worktree) -> String {
     let mut hash = DefaultHasher::new();
@@ -156,11 +167,11 @@ fn key(tree: &Worktree) -> String {
     format!("{:016x}", hash.finish())
 }
 
-pub(super) fn plan(tree: &Worktree, marker: &Metadata, volume: &Volume) -> Result<Plan> {
+pub(super) fn plan(tree: &Worktree, marker: &workspace::Idle, volume: &Volume) -> Result<Plan> {
     Ok(prepare(tree, marker, volume)?.plan)
 }
 
-fn prepare(tree: &Worktree, marker: &Metadata, volume: &Volume) -> Result<Prepared> {
+fn prepare(tree: &Worktree, marker: &workspace::Idle, volume: &Volume) -> Result<Prepared> {
     volume.allow_reclaim()?;
     let root = File::options()
         .read(true)
@@ -200,7 +211,7 @@ fn prepare(tree: &Worktree, marker: &Metadata, volume: &Volume) -> Result<Prepar
     // Change detector only. Ownership, file formats and locks must all be
     // established from scratch, even when the caller knows a matching ID.
     let mut hash = DefaultHasher::new();
-    (&tree.path, &tree.branch, head, stamp(marker)).hash(&mut hash);
+    (&tree.path, &tree.branch, head, identity(marker)).hash(&mut hash);
     (volume.budget_bytes, volume.min_free_bytes).hash(&mut hash);
     let root = root.metadata()?;
     (root.dev(), root.ino()).hash(&mut hash);
@@ -364,7 +375,7 @@ pub fn reclaim(repo: &Repository, request: Reclaim) -> Result<Reclaimed> {
     ensure!(
         tree.branch == row.tree.branch
             && tree.head == row.tree.head
-            && stamp(&live) == stamp(&marker),
+            && identity(&live) == identity(&marker),
         "{stale}"
     );
     let current = limits()?;

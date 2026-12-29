@@ -232,26 +232,35 @@ impl Record {
     }
 }
 
-// The record is replaced atomically on every acquire and release. Bind a
-// cache plan to this particular idle period, even if HEAD never changes.
-pub(crate) fn idle(repo: &Repository, tree: &Worktree) -> Result<Option<fs::Metadata>> {
+// Both files are atomically replaced. A new assignment or a staged path
+// can invalidate a cache plan without changing the branch or HEAD.
+pub(crate) struct Idle {
+    pub record: fs::Metadata,
+    pub index: fs::Metadata,
+}
+
+pub(crate) fn idle(repo: &Repository, tree: &Worktree) -> Result<Option<Idle>> {
     if tree.primary || tree.locked || tree.branch.is_none() {
         return Ok(None);
     }
     let Ok(admin) = repo.verify(tree) else {
         return Ok(None);
     };
-    let Ok(marker) = admin.join(RECORD_FILE).symlink_metadata() else {
+    let Ok(record) = admin.join(RECORD_FILE).symlink_metadata() else {
         return Ok(None);
     };
-    if !marker.is_file()
+    let Ok(index) = admin.join("index").symlink_metadata() else {
+        return Ok(None);
+    };
+    if !record.is_file()
+        || !index.is_file()
         || Record::load(tree, &admin)?.is_none_or(|record| record.writer.is_some())
         || run::check_stopped(&admin).is_err()
         || git::check_idle(&admin).is_err()
     {
         return Ok(None);
     }
-    Ok(Some(marker))
+    Ok(Some(Idle { record, index }))
 }
 
 #[derive(Clone)]
