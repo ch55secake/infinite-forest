@@ -438,6 +438,28 @@ fn prewarming_tops_up_detached_slots_and_hands_them_out_once() {
 }
 
 #[test]
+fn a_hook_moving_the_tip_during_a_pool_claim_cannot_publish_an_assignment() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = Repo::with_directories();
+    let pool = repo.run(&["prewarm", "--count", "1"]);
+    let slot = Path::new(pool["ready"][0].as_str().unwrap());
+    let hook = repo.main.join(".git/hooks/post-checkout");
+    fs::write(&hook, "#!/bin/sh\ngit update-ref HEAD HEAD~1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    repo.reject(ACQUIRE);
+    assert_eq!(
+        git(slot, &["rev-parse", "HEAD"]),
+        git(&repo.main, &["rev-parse", "HEAD~1"])
+    );
+    let changed = &repo.run(&["list"])["worktrees"][1];
+    assert_eq!(changed["branch"], "feature/test");
+    assert_eq!(changed["managed"], false);
+    assert!(changed["session"].is_null());
+    repo.reject(COMPETE);
+}
+
+#[test]
 fn pool_requires_an_exact_revision_root_and_full_checkout() {
     let repo = Repo::with_directories();
     let pool = repo.run(&["prewarm", "--base", "HEAD~1", "--count", "1"]);
