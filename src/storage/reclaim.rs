@@ -29,6 +29,9 @@ pub struct Reclaim {
 pub struct Plan {
     pub id: String,
     pub sessions: usize,
+    /// Native objects with another name outside the sessions, excluded from size.
+    #[serde(default)]
+    pub retained_objects: usize,
     pub size: Size,
 }
 
@@ -219,9 +222,14 @@ fn prepare(tree: &Worktree, marker: &Metadata) -> Result<Prepared> {
             for file in names {
                 let meta = compiler_file(&dir, &file)?;
                 (&file, stamp(&meta)).hash(&mut hash);
-                let count = links.entry(meta.ino()).or_insert((0, meta.nlink()));
-                count.0 += 1;
-                if count.0 == 1 {
+                // Darwin debug output can keep another name for an object
+                // outside incremental/. Charge only the last link, never an
+                // object that will still be present after cleanup.
+                let (remaining, is_index) =
+                    links.entry(meta.ino()).or_insert((meta.nlink(), false));
+                *remaining = remaining.checked_sub(1).context("cache links changed")?;
+                *is_index |= INDEXES.contains(&file.as_str());
+                if *remaining == 0 {
                     size.add(Size {
                         files: 1,
                         logical_bytes: meta.len(),
@@ -240,9 +248,10 @@ fn prepare(tree: &Worktree, marker: &Metadata) -> Result<Prepared> {
         }
     }
     ensure!(!sessions.is_empty(), "no completed rustc sessions");
+    links.retain(|_, (remaining, _)| *remaining > 0);
     ensure!(
-        links.values().all(|(seen, total)| seen == total),
-        "cache files linked outside the plan"
+        links.values().all(|(_, index)| !index),
+        "rustc index linked outside the plan"
     );
     for lock in &locks {
         stamp(&lock.metadata()?).hash(&mut hash);
@@ -254,6 +263,7 @@ fn prepare(tree: &Worktree, marker: &Metadata) -> Result<Prepared> {
         plan: Plan {
             id: format!("{}{:016x}", key(tree), hash.finish()),
             sessions: sessions.len(),
+            retained_objects: links.len(),
             size,
         },
         sessions,

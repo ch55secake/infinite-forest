@@ -209,8 +209,10 @@ Bind the plan ID to the branch, commit, physical checkout, atomically replaced
 assignment record and the ordered session, lock and file metadata. This ID
 detects changes; it doesn't grant ownership or contain paths to remove.
 Recheck locally with the assignment lock held. Only recognized rustc indexes
-and native object files in `target/debug/incremental` qualify. Count links
-once and require every link to be in the plan. Open each component relative
+and native object files in `target/debug/incremental` qualify. Reject indexes
+linked outside the plan. A native object can also be linked into debug output;
+keep those other names and count bytes only when removing the last link.
+Open each component relative
 to a directory descriptor without following symlinks. Unlink verified names
 individually, then remove only empty session directories. A failure can leave
 a partial cache; it never triggers recursive deletion. Leave Git registration,

@@ -129,8 +129,10 @@ unfinished checkout. `release` returns `path` and `branch`.
 `optimize` is read-only. A candidate's `cache` estimates all compiler data;
 only `reclaim.size` describes files eligible for removal. A candidate without
 `reclaim` has no actionable plan. Pass the selected `reclaim.id` as `plan` to
-the local `reclaim` tool. The receipt includes `path`, `removed`, `free_before`
-and `free_after` in bytes. Other writes and shared blocks affect free space.
+the local `reclaim` tool. `retained_objects` counts native objects still
+linked outside the sessions, excluded from `size`. The receipt identifies
+the checkout and removed plan, with `free_before` and `free_after` in bytes.
+Other writes and shared blocks affect free space.
 
 ## MCP over stdio
 

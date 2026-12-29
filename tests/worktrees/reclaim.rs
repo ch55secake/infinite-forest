@@ -177,6 +177,9 @@ fn reclaim_counts_links_between_sessions_once_and_rejects_unknown_activity() {
         let entry = entry.unwrap();
         fs::hard_link(entry.path(), other.join(entry.file_name())).unwrap();
     }
+    let debug_output = path.join("target/debug/deps/fixture.o");
+    fs::write(&debug_output, b"\x7fELFdebug data").unwrap();
+    fs::hard_link(&debug_output, session.join("02q78jtwpgeucn56lwuycllgf.o")).unwrap();
     let id = plan(&repo);
     let artifact = path.join("target/debug/.cargo-artifact-lock");
     fs::remove_file(&artifact).unwrap();
@@ -189,6 +192,8 @@ fn reclaim_counts_links_between_sessions_once_and_rejects_unknown_activity() {
     let result = repo.run(&["reclaim", &plan(&repo)]);
     assert_eq!(result["removed"]["sessions"], 2);
     assert_eq!(result["removed"]["size"]["files"], 3);
+    assert_eq!(result["removed"]["retained_objects"], 1);
+    assert_eq!(fs::read(debug_output).unwrap(), b"\x7fELFdebug data");
     assert!(!session.exists());
     assert!(!other.exists());
 }
