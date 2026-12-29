@@ -140,6 +140,10 @@ pub(super) fn cargo(dir: &Path, args: &[&str]) {
             .current_dir(dir)
             .args(args)
             .arg("--offline")
+            // The fixture needs rustc's own incremental files. A builder's
+            // compiler cache can reject incremental compilation entirely.
+            .env("RUSTC_WRAPPER", "")
+            .env("RUSTC_WORKSPACE_WRAPPER", "")
             .env("CARGO_INCREMENTAL", "1")
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("CARGO_BUILD_BUILD_DIR")
