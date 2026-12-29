@@ -227,18 +227,47 @@ same shortfall. Acquire the assignment lock only for final revalidation and
 removal. A configured limit is a condition on an explicit cleanup, never a
 trigger for background deletion.
 
-## Next milestones
+## Comparing cache strategies
 
-- **[Storage][1].** Measure checkout data separately from build output. Make
-  compilers' caches cheaper without removing the Git worktree. Compare warm
-  rebuilds against copy-on-write sharing, packing and rebuilding. Measure
-  actual free space and time to the next successful build. A directory named
-  `target` or an ignored file is not evidence that its contents are disposable.
-- **[Reversible parking][4].** Make parking a distinct, explicit operation. A parked
-  checkout is no longer discoverable by Git until restored. Start with clean,
-  idle, linked worktrees. Pin the exact commit before removal and refuse to
-  overwrite moved refs or occupied paths on restore. Verify crash recovery
-  before considering automation or checkpoints of uncommitted work.
+On APFS, `acquire --warm` used **55 MiB less private space** after the
+first build than starting cold. Startup times overlapped. Keep warming
+opt-in: a clone requires a trusted donor and still counts toward the
+allocated workspace budget. Packing the same cache added work at both ends.
+
+| New checkout | Start to successful build | Allocated after build | Private after build |
+| --- | ---: | ---: | ---: |
+| Cold | 16.63 s | 386.4 MiB | 325.8 MiB |
+| Copy-on-write | 16.95 s | 464.5 MiB | 270.5 MiB |
+| Gzip archive | 22.13 s | 464.4 MiB | 403.7 MiB |
+
+These are medians of three rounds on a shared Apple silicon builder
+(APFS, Cargo 1.99.0, December 2026). The [comparison][1] used a disposable
+copy of Infinite Forest, a primed Cargo download store, incremental builds
+and the same commit in each worktree. Startup includes acquisition, any
+extraction and `cargo build --offline --locked -j4`. Sizes cover the working
+files after the build, excluding the donor and archive.
+
+Before building, the 960 cloned files occupied 344.9 MiB allocated and
+zero private bytes. Archiving that exact cache with `tar` and gzip took
+7.19 s and occupied 113.0 MiB. Extraction took 1.10 s. Packing time is
+separate from startup.
+
+**Returning to a released checkout.** After each cold build, reclaiming
+one completed session took 104 ms and reduced allocated Cargo cache data
+from 345.5 to 266.5 MiB. Free space increased by 71.25 MiB (range
+34.85–79.11 MiB). Other writes on the volume affect this measurement.
+Reacquiring the same branch left the binary usable. The next unchanged
+build took 56 ms. The first small edit took 3.21 s, compared with 0.94 s
+in the two cases that kept incremental state. Prefer reclaiming checkouts
+that are unlikely to be edited again soon.
+
+## Next milestone
+
+**[Reversible parking][4].** Make parking a distinct, explicit operation. A
+parked checkout is no longer discoverable by Git until restored. Start with
+clean, idle, linked worktrees. Pin the exact commit before removal and refuse
+to overwrite moved refs or occupied paths on restore. Verify crash recovery
+before considering automation or checkpoints of uncommitted work.
 
 ## Compatibility test
 

@@ -50,6 +50,7 @@ and edits.** To recover the release command, repeat the same `acquire` request.
 | [Check out selected directories](docs/cli.md#sparse-checkouts) | `inforest acquire fix/api --session sam --sparse src` |
 | [Read a committed file](docs/cli.md#review-commits) | `inforest review HEAD --file README.md` |
 | [Measure disk usage](docs/cli.md#disk-usage) | `inforest storage` |
+| [Review idle compiler caches](docs/cli.md#reclaim-an-idle-compiler-cache) | `inforest optimize --preview` |
 | [Find worktrees across repositories and machines](docs/cli.md#ssh-hosts) | `inforest fleet` |
 | [Use JSON in scripts](docs/automation.md#shell-scripts) | `inforest --json list` |
 | [Connect another MCP client](docs/automation.md#mcp-over-stdio) | `inforest mcp` |
