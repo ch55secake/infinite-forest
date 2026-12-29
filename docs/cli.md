@@ -225,6 +225,29 @@ tracked and untracked files, Cargo caches, build artifacts and other ignored
 files. `optimize --preview` ranks idle Cargo caches for review. Neither
 command deletes files.
 
+### Reclaim an idle compiler cache
+
+Run `inforest optimize --preview` on the machine that owns the checkout.
+If a candidate includes a `reclaim` command, review the path and the smaller
+**rustc sessions** estimate. To apply just that plan, run the printed command:
+
+```text
+inforest reclaim <plan-id>
+```
+
+This removes completed Rust incremental sessions from `target/debug/incremental`
+in one released, clean checkout. The worktree stays in `git worktree list`.
+Dependencies, final binaries, build-script output, lock files and other ignored
+data stay in place. Cargo can rebuild the sessions on the next code change.
+Neither release nor prewarming runs cleanup.
+
+The command takes a fresh measurement and checks ownership, Git state and
+Cargo and rustc locks again. A new assignment, a changed cache or an
+unrecognized file can invalidate the plan. Stop editing and building before
+cleanup. If a plan goes stale, preview again on that host.
+
+### Reading sizes
+
 In JSON, each category reports `files`, `logical_bytes`, `allocated_bytes`
 and `private_bytes`. Shared blocks can count toward allocated space. Private
 bytes exclude shared data and are `null` if the filesystem can't measure them.

@@ -14,6 +14,8 @@ use serde::Serialize;
 use crate::git::{Checkout, Cloned, Repository, bytes, checkout, cow, git, output};
 use crate::parallel;
 
+pub const PROFILE_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+
 // Package managers own these stores. Keep mutable install trees and target
 // directories local to each task, even when the download cache is shared.
 pub fn environment() -> Result<BTreeMap<String, String>> {
@@ -113,7 +115,7 @@ pub fn directories(profile: &Path) -> Result<Vec<PathBuf>> {
     Ok(dirs)
 }
 
-fn open(path: &Path) -> Result<File> {
+pub fn open(path: &Path) -> Result<File> {
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -169,17 +171,27 @@ fn clone_profile(profile: &Path, debug: &Path) -> Result<Cloned> {
     })
 }
 
-fn clean(path: &Path, oid: &str) -> Result<()> {
+pub fn clean(path: &Path, oid: &str) -> Result<()> {
     ensure!(
         matches!(checkout(path)?, Checkout::Full),
-        "warm caches require full checkouts"
+        "Cargo caches require full checkouts"
     );
     ensure!(
         output(git(path).args(["rev-parse", "HEAD"]))? == oid,
         "different revision"
     );
     ensure!(
-        bytes(git(path).args(["status", "--porcelain", "--untracked-files=all", "-z"]))?.is_empty(),
+        bytes(git(path).args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "-z",
+        ]))?
+        .is_empty(),
         "checkout has local changes"
     );
     ensure!(
@@ -187,7 +199,7 @@ fn clean(path: &Path, oid: &str) -> Result<()> {
         "target/ is not ignored"
     );
     ensure!(
-        bytes(git(path).args(["ls-files", "-z", "--", "target"]))?.is_empty(),
+        bytes(git(path).args(["ls-files", "-z", "--", ":(icase,literal)target"]))?.is_empty(),
         "target/ contains tracked files"
     );
     Ok(())
@@ -211,7 +223,7 @@ fn seed(repo: &Repository, dest: &Path, oid: &str) -> Result<Cloned> {
         "different volumes"
     );
     let mut locks = Vec::new();
-    for name in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
+    for name in PROFILE_LOCKS {
         let path = profile.join(name);
         if name != ".cargo-lock" && !path.try_exists()? {
             continue;

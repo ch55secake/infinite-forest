@@ -195,6 +195,27 @@ Other ignored data stays in `ignored`. A nonblocking exclusive lock probe report
 `locked`, `no_lock_observed` or `unknown` for Cargo activity. An unlocked file
 does not establish that a build has stopped or that its output is disposable.
 
+## Cache reclamation
+
+`optimize` distinguishes the broad storage estimate from a much smaller
+removal plan. Only a released managed branch with a full, clean checkout,
+a tracked Cargo manifest and an entirely ignored, untracked `target/` can
+have a plan. Check Git operations, index flags and the foreground lease.
+Require the recognized Cargo profile layout, exclusive Cargo locks and
+exclusive POSIX locks on rustc's completed incremental sessions. A working
+session, missing lock, unknown entry or incomplete scan rules out cleanup.
+
+Bind the plan ID to the branch, commit, physical checkout, atomically replaced
+assignment record and the ordered session, lock and file metadata. This ID
+detects changes; it doesn't grant ownership or contain paths to remove.
+Recheck locally with the assignment lock held. Only recognized rustc indexes
+and native object files in `target/debug/incremental` qualify. Count links
+once and require every link to be in the plan. Open each component relative
+to a directory descriptor without following symlinks. Unlink verified names
+individually, then remove only empty session directories. A failure can leave
+a partial cache; it never triggers recursive deletion. Leave Git registration,
+locks, dependency outputs and final artifacts in place.
+
 ## Next milestones
 
 - **[Storage][1].** Measure checkout data separately from build output. Make

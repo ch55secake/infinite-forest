@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs::{self, File, TryLockError},
+    fs::{self, TryLockError},
     io::ErrorKind,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -17,6 +17,8 @@ use crate::{cache, parallel, workspace};
 
 mod incremental;
 mod private;
+mod reclaim;
+pub use reclaim::{Reclaim, Reclaimed, reclaim};
 
 #[derive(Args, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -102,6 +104,10 @@ pub struct Candidate {
     pub device: u64,
     pub cache: Size,
     pub over_budget: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reclaim: Option<reclaim::Plan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected: Option<String>,
 }
 
 impl Volume {
@@ -125,7 +131,7 @@ pub fn preview(repo: &Repository, request: &Optimize) -> Result<Preview> {
     config.min_free_gib = request.min_free_gib.or(config.min_free_gib);
     let report = scan(repo, None, &config, request.incremental, false)?;
     let mut reused = 0;
-    let mut candidates = Vec::new();
+    let mut eligible = Vec::new();
     let mut unavailable = Vec::new();
     for row in report.worktrees {
         let (Some(usage), Some(device)) = (row.usage, row.device) else {
@@ -133,30 +139,45 @@ pub fn preview(repo: &Repository, request: &Optimize) -> Result<Preview> {
             continue;
         };
         reused += usage.reused_files.unwrap_or_default();
-        if usage.cargo_cache.files == 0
-            || usage.cargo_activity != Activity::NoLockObserved
-            || usage.skipped > 0
-            || row.tree.locked
-        {
-            continue;
-        }
-        if workspace::idle(repo, &row.tree)? {
-            candidates.push(Candidate {
-                path: row.tree.path,
-                device,
-                cache: usage.cargo_cache,
-                over_budget: report.volumes[&device].over_budget,
-            });
+        if usage.complete_and_unlocked() && !row.tree.primary && !row.tree.locked {
+            eligible.push((row.tree, device, usage.cargo_cache));
         }
     }
+    let plans = parallel::map(eligible, |(tree, device, cache)| -> Result<_> {
+        let Some(marker) = workspace::idle(repo, &tree)? else {
+            return Ok(None);
+        };
+        let (reclaim, protected) = match reclaim::plan(&tree, &marker) {
+            Ok(plan) => (Some(plan), None),
+            Err(error) => (None, Some(format!("{error:#}"))),
+        };
+        Ok(Some(Candidate {
+            path: tree.path,
+            device,
+            cache,
+            over_budget: report.volumes[&device].over_budget,
+            reclaim,
+            protected,
+        }))
+    });
+    let mut candidates = plans
+        .into_iter()
+        .filter_map(Result::transpose)
+        .collect::<Result<Vec<_>>>()?;
     candidates.sort_by_key(|item| {
         let volume = &report.volumes[&item.device];
+        let size = item.reclaim.as_ref().map_or(item.cache, |plan| plan.size);
         let priority = if volume.free_shortfall_bytes > 0 {
-            item.cache.private_bytes.unwrap_or_default()
+            size.private_bytes.unwrap_or_default()
         } else {
-            item.cache.allocated_bytes
+            size.allocated_bytes
         };
-        std::cmp::Reverse((item.over_budget, priority, item.cache.allocated_bytes))
+        std::cmp::Reverse((
+            item.over_budget,
+            item.reclaim.is_some(),
+            priority,
+            size.allocated_bytes,
+        ))
     });
     Ok(Preview {
         volumes: report.volumes,
@@ -242,6 +263,12 @@ enum Kind {
 }
 
 impl Usage {
+    fn complete_and_unlocked(&self) -> bool {
+        self.cargo_cache.files > 0
+            && self.cargo_activity == Activity::NoLockObserved
+            && self.skipped == 0
+    }
+
     fn add(&mut self, kind: Kind, size: Size) {
         self.total.add(size);
         match kind {
@@ -256,14 +283,13 @@ impl Usage {
 }
 
 fn cargo_lock(name: &Path) -> bool {
-    matches!(
-        name.file_name().and_then(|s| s.to_str()),
-        Some(".cargo-lock" | ".cargo-build-lock" | ".cargo-artifact-lock")
-    )
+    name.file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| cache::PROFILE_LOCKS.contains(&name))
 }
 
 fn activity(path: &Path) -> Activity {
-    let Ok(lock) = File::open(path) else {
+    let Ok(lock) = cache::open(path) else {
         return Activity::Unknown;
     };
     match lock.try_lock() {
@@ -335,9 +361,14 @@ fn measure(root: &Path, device: u64, mut cache: Option<incremental::Cache>) -> R
                 usage.skipped += 1;
                 continue;
             }
-            if meta.is_file() && cargo_lock(&path) && !tracked.contains(&path) {
-                locks = locks.max(Some(activity(&entry.path())));
-                has_lock = true;
+            if cargo_lock(&path) {
+                let state = if meta.is_file() && !tracked.contains(&path) {
+                    has_lock = true;
+                    activity(&entry.path())
+                } else {
+                    Activity::Unknown
+                };
+                locks = locks.max(Some(state));
             }
             entries.push((path, meta));
         }

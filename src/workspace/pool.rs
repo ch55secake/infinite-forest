@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use super::{RECORD_FILE, Workspaces};
-use crate::git::{Checkout, Target, Worktree, bytes, check_idle, checkout, git, output};
+use crate::git::{
+    Checkout, Target, Worktree, bytes, check_idle, checkout, full_index, git, output,
+};
 use crate::{parallel, storage};
 
 mod automatic;
@@ -147,13 +149,6 @@ fn ready(tree: &Worktree, admin: &Path, head: &str) -> Result<bool> {
     Ok(matches!(checkout(&tree.path)?, Checkout::Full)
         && full_index(&tree.path)?
         && clean(&tree.path, head)?)
-}
-
-fn full_index(path: &Path) -> Result<bool> {
-    let index = bytes(git(path).args(["ls-files", "-v", "--stage", "-z"]))?;
-    Ok(!index.split(|&b| b == 0).any(|line| {
-        !line.is_empty() && !line.starts_with(b"H 100") && !line.starts_with(b"H 120000 ")
-    }))
 }
 
 fn clean(path: &Path, head: &str) -> Result<bool> {
