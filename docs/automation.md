@@ -126,6 +126,14 @@ them. A refill reports any switched slots in `refreshed`. `paused` explains
 why an adaptive refill stopped, including storage limits, submodules and an
 unfinished checkout. `release` returns `path` and `branch`.
 
+`optimize` is read-only. A candidate's `cache` estimates all compiler data;
+only `reclaim.size` describes files eligible for removal. A candidate without
+`reclaim` has no actionable plan. Pass the selected `reclaim.id` as `plan` to
+the local `reclaim` tool. `retained_objects` counts native objects still
+linked outside the sessions, excluded from `size`. The receipt identifies
+the checkout and removed plan, with `free_before` and `free_after` in bytes.
+Other writes and shared blocks affect free space.
+
 ## MCP over stdio
 
 Configure the client to start `inforest -C /absolute/path/to/repo mcp` for
@@ -168,6 +176,7 @@ base without claiming an idle branch. Tool failures set
 | `cache` | `{}` |
 | `storage` | `{"branch":"fix/login","incremental":true}` |
 | `optimize` | `{"preview":true,"all_hosts":true}` |
+| `reclaim` | `{"plan":"<local reclaim.id>"}` |
 | `move_worktree` | `{"branch":"fix/login","assignment":"<saved ID>","host":"aegis"}` |
 
 For `acquire`, use `"sparse":[]` for root files only or omit `sparse` for

@@ -134,12 +134,13 @@ fn cache_exports_share_downloads_but_not_build_directories() {
     assert!(!script.contains("CARGO_TARGET_DIR"));
 }
 
-fn cargo(dir: &Path, args: &[&str]) {
+pub(super) fn cargo(dir: &Path, args: &[&str]) {
     success(
         command("cargo")
             .current_dir(dir)
             .args(args)
             .arg("--offline")
+            .env("CARGO_INCREMENTAL", "1")
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("CARGO_BUILD_BUILD_DIR")
             .env_remove("CARGO_CACHE_RUSTC_INFO")

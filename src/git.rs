@@ -156,6 +156,13 @@ pub fn check_idle(admin: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn full_index(path: &Path) -> Result<bool> {
+    let index = bytes(git(path).args(["ls-files", "-v", "--stage", "-z"]))?;
+    Ok(!index.split(|&b| b == 0).any(|line| {
+        !line.is_empty() && !line.starts_with(b"H 100") && !line.starts_with(b"H 120000 ")
+    }))
+}
+
 pub fn check_directories(path: &Path, revision: &str, directories: &[String]) -> Result<()> {
     for dir in directories {
         let dir = dir.trim_end_matches('/');

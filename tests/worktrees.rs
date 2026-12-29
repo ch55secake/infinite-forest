@@ -16,6 +16,8 @@ mod features;
 mod fleet;
 #[path = "worktrees/pool.rs"]
 mod pool;
+#[path = "worktrees/reclaim.rs"]
+mod reclaim;
 #[path = "worktrees/sessions.rs"]
 mod sessions;
 
@@ -753,6 +755,7 @@ fn mcp(repo: &Repo) -> (std::process::Child, impl FnMut(u32, &str, Value) -> Val
         "review",
         "cache",
         "optimize",
+        "reclaim",
         "move_worktree",
     ] {
         assert!(

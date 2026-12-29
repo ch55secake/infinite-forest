@@ -84,11 +84,22 @@ impl Server {
     }
 
     #[tool(
-        description = "Preview per-volume budgets and idle cache candidates without deleting files."
+        description = "Preview per-volume budgets and idle cache candidates. A reclaim.id identifies verified rustc incremental sessions. Never deletes files."
     )]
     async fn optimize(&self, Parameters(request): Parameters<Optimize>) -> CallToolResult {
         let repo = self.0.clone();
         respond(move || repo.optimize(request)).await
+    }
+
+    #[tool(
+        description = "Delete only the rustc incremental sessions in one local optimize preview's reclaim.id. Rechecks the idle checkout and locks. Keeps the Git worktree and final artifacts."
+    )]
+    async fn reclaim(
+        &self,
+        Parameters(request): Parameters<crate::storage::Reclaim>,
+    ) -> CallToolResult {
+        let repo = self.0.clone();
+        respond(move || repo.reclaim(request)).await
     }
 
     #[tool(

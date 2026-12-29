@@ -19,14 +19,27 @@ const MAX_AGE: Duration = Duration::from_secs(60);
 
 // Never persist file names or contents. The device and checkout identity
 // belong to the snapshot; every measured file is on that same device.
-#[derive(Serialize, Deserialize, PartialEq)]
-struct Stamp {
+#[derive(Serialize, Deserialize, PartialEq, Hash)]
+pub(super) struct Stamp {
     modified: (i64, i64),
     changed: (i64, i64),
     len: u64,
     blocks: u64,
     mode: u32,
     links: u64,
+}
+
+impl From<&Metadata> for Stamp {
+    fn from(meta: &Metadata) -> Self {
+        Self {
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            len: meta.len(),
+            blocks: meta.blocks(),
+            mode: meta.mode(),
+            links: meta.nlink(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -92,14 +105,7 @@ impl Cache {
     }
 
     pub fn bytes(&mut self, root: &Path, path: &Path, meta: &Metadata) -> Option<u64> {
-        let stamp = Stamp {
-            modified: (meta.mtime(), meta.mtime_nsec()),
-            changed: (meta.ctime(), meta.ctime_nsec()),
-            len: meta.len(),
-            blocks: meta.blocks(),
-            mode: meta.mode(),
-            links: meta.nlink(),
-        };
+        let stamp = Stamp::from(meta);
         let bytes = match self.previous.get(&meta.ino()) {
             Some((old, bytes)) if *old == stamp => {
                 self.reused += 1;

@@ -62,6 +62,8 @@ enum Command {
     Storage(Storage),
     /// Preview storage pressure and idle Cargo cache candidates.
     Optimize(Optimize),
+    /// Remove the verified rustc incremental sessions in one local preview plan.
+    Reclaim(storage::Reclaim),
     /// Read a committed file, tree or diff without creating a worktree.
     Review(review::Review),
     /// Print shell exports for machine-wide dependency stores.
@@ -374,11 +376,40 @@ fn run(cli: Cli) -> Result<ExitCode> {
                             size(item.cache.allocated_bytes),
                             item.path.display()
                         );
+                        if let Some(plan) = item.reclaim {
+                            println!(
+                                "  {} rustc sessions · {} private · {} allocated: {BIN_NAME} reclaim {}",
+                                plan.sessions,
+                                private_size(plan.size.private_bytes),
+                                size(plan.size.allocated_bytes),
+                                plan.id
+                            );
+                        } else if let Some(reason) = item.protected {
+                            println!("  Protected: {reason}");
+                        }
                     }
                     for path in preview.unavailable {
                         println!("Unavailable: {}", path.display());
                     }
                 });
+            }
+        }
+        Command::Reclaim(request) => {
+            let result = workspaces.reclaim(request)?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&result)?);
+            } else {
+                println!(
+                    "Removed {} rustc sessions ({} allocated) from {}",
+                    result.removed.sessions,
+                    size(result.removed.size.allocated_bytes),
+                    result.path.display()
+                );
+                println!(
+                    "Volume free space: {} before · {} after",
+                    size(result.free_before),
+                    size(result.free_after)
+                );
             }
         }
         Command::List(request) => {

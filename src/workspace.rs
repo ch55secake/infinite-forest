@@ -232,12 +232,26 @@ impl Record {
     }
 }
 
-pub(crate) fn idle(repo: &Repository, tree: &Worktree) -> Result<bool> {
-    // Check the live assignment after measuring a potential cache candidate.
+// The record is replaced atomically on every acquire and release. Bind a
+// cache plan to this particular idle period, even if HEAD never changes.
+pub(crate) fn idle(repo: &Repository, tree: &Worktree) -> Result<Option<fs::Metadata>> {
+    if tree.primary || tree.locked || tree.branch.is_none() {
+        return Ok(None);
+    }
     let Ok(admin) = repo.verify(tree) else {
-        return Ok(false);
+        return Ok(None);
     };
-    Ok(Record::load(tree, &admin)?.is_some_and(|record| record.writer.is_none()))
+    let Ok(marker) = admin.join(RECORD_FILE).symlink_metadata() else {
+        return Ok(None);
+    };
+    if !marker.is_file()
+        || Record::load(tree, &admin)?.is_none_or(|record| record.writer.is_some())
+        || run::check_stopped(&admin).is_err()
+        || git::check_idle(&admin).is_err()
+    {
+        return Ok(None);
+    }
+    Ok(Some(marker))
 }
 
 #[derive(Clone)]
@@ -301,6 +315,10 @@ impl Workspaces {
         }
         let preview = storage::preview(&self.repo, &request)?;
         Scope::collect(&self.repo, request.all_hosts, preview, &args)
+    }
+
+    pub fn reclaim(&self, request: storage::Reclaim) -> Result<storage::Reclaimed> {
+        storage::reclaim(&self.repo, request)
     }
 
     pub fn review(&self, request: Review) -> Result<Reviewed> {
