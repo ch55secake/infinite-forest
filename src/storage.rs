@@ -89,6 +89,26 @@ pub struct Optimize {
     pub min_free_gib: Option<u64>,
 }
 
+impl Optimize {
+    pub fn overrides(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if let Some(value) = self.budget_gib {
+            args.push(format!("--budget-gib={value}"));
+        }
+        if let Some(value) = self.min_free_gib {
+            args.push(format!("--min-free-gib={value}"));
+        }
+        args
+    }
+}
+
+fn configured(repo: &Repository, budget: Option<u64>, free: Option<u64>) -> Result<Config> {
+    let mut config = Config::load(repo)?;
+    config.budget_gib = budget.or(config.budget_gib);
+    config.min_free_gib = free.or(config.min_free_gib);
+    Ok(config)
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Preview {
     pub volumes: BTreeMap<u64, Volume>,
@@ -111,6 +131,14 @@ pub struct Candidate {
 }
 
 impl Volume {
+    fn allow_reclaim(&self) -> Result<()> {
+        ensure!(
+            self.over_budget || (self.budget_bytes.is_none() && self.min_free_bytes.is_none()),
+            "volume is within storage limits"
+        );
+        Ok(())
+    }
+
     fn limits(&mut self, budget: Option<u64>, free: Option<u64>) {
         self.budget_bytes = budget.map(|v| v.saturating_mul(1 << 30));
         self.min_free_bytes = free.map(|v| v.saturating_mul(1 << 30));
@@ -126,9 +154,7 @@ impl Volume {
 }
 
 pub fn preview(repo: &Repository, request: &Optimize) -> Result<Preview> {
-    let mut config = Config::load(repo)?;
-    config.budget_gib = request.budget_gib.or(config.budget_gib);
-    config.min_free_gib = request.min_free_gib.or(config.min_free_gib);
+    let config = configured(repo, request.budget_gib, request.min_free_gib)?;
     let report = scan(repo, None, &config, request.incremental, false)?;
     let mut reused = 0;
     let mut eligible = Vec::new();
@@ -147,7 +173,8 @@ pub fn preview(repo: &Repository, request: &Optimize) -> Result<Preview> {
         let Some(marker) = workspace::idle(repo, &tree)? else {
             return Ok(None);
         };
-        let (reclaim, protected) = match reclaim::plan(&tree, &marker) {
+        let volume = &report.volumes[&device];
+        let (reclaim, protected) = match reclaim::plan(&tree, &marker, volume) {
             Ok(plan) => (Some(plan), None),
             Err(error) => (None, Some(format!("{error:#}"))),
         };
@@ -155,7 +182,7 @@ pub fn preview(repo: &Repository, request: &Optimize) -> Result<Preview> {
             path: tree.path,
             device,
             cache,
-            over_budget: report.volumes[&device].over_budget,
+            over_budget: volume.over_budget,
             reclaim,
             protected,
         }))

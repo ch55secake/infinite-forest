@@ -13,8 +13,7 @@ use rmcp::schemars;
 use rustix::fs::{AtFlags, Dir, FlockOperation, Mode, OFlags, fcntl_lock, openat, unlinkat};
 use serde::{Deserialize, Serialize};
 
-use super::{Size, incremental::Stamp, private};
-use crate::fleet::Config;
+use super::{Size, Volume, configured, incremental::Stamp, private};
 use crate::git::{self, Repository, Worktree};
 use crate::{cache, workspace};
 
@@ -23,6 +22,12 @@ use crate::{cache, workspace};
 pub struct Reclaim {
     /// Exact local plan ID from optimize --preview.
     plan: String,
+    /// Repeat the workspace budget override used in the preview.
+    #[arg(long)]
+    budget_gib: Option<u64>,
+    /// Repeat the minimum free-space override used in the preview.
+    #[arg(long)]
+    min_free_gib: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -151,11 +156,12 @@ fn key(tree: &Worktree) -> String {
     format!("{:016x}", hash.finish())
 }
 
-pub(super) fn plan(tree: &Worktree, marker: &Metadata) -> Result<Plan> {
-    Ok(prepare(tree, marker)?.plan)
+pub(super) fn plan(tree: &Worktree, marker: &Metadata, volume: &Volume) -> Result<Plan> {
+    Ok(prepare(tree, marker, volume)?.plan)
 }
 
-fn prepare(tree: &Worktree, marker: &Metadata) -> Result<Prepared> {
+fn prepare(tree: &Worktree, marker: &Metadata, volume: &Volume) -> Result<Prepared> {
+    volume.allow_reclaim()?;
     let root = File::options()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -195,6 +201,7 @@ fn prepare(tree: &Worktree, marker: &Metadata) -> Result<Prepared> {
     // established from scratch, even when the caller knows a matching ID.
     let mut hash = DefaultHasher::new();
     (&tree.path, &tree.branch, head, stamp(marker)).hash(&mut hash);
+    (volume.budget_bytes, volume.min_free_bytes).hash(&mut hash);
     let root = root.metadata()?;
     (root.dev(), root.ino()).hash(&mut hash);
     let mut sessions = Vec::new();
@@ -314,10 +321,20 @@ pub fn reclaim(repo: &Repository, request: Reclaim) -> Result<Reclaimed> {
         .find(|tree| request.plan.starts_with(&key(tree)))
         .context(stale)?;
     let branch = target.branch.as_deref().context(stale)?;
+    // Two cleanups must not both act on the same shortfall. This lock is
+    // independent of assignments and never held by a normal storage scan.
+    let cleanup = File::options()
+        .create(true)
+        .append(true)
+        .open(repo.common().join("infinite-forest-reclaim.lock"))?;
+    cleanup.try_lock().context("another cleanup is running")?;
+    let limits = || configured(repo, request.budget_gib, request.min_free_gib);
+    let config = limits()?;
     // Scan without the assignment lock, then reserve the profile before
     // entering the short writer critical section. Do not wait for a Git
     // hook that may itself be waiting for Cargo.
-    let report = super::scan(repo, Some(branch), &Config::load(repo)?, false, false)?;
+    let filter = config.budget_gib.is_none().then_some(branch);
+    let mut report = super::scan(repo, filter, &config, false, false)?;
     let row = report
         .worktrees
         .into_iter()
@@ -328,7 +345,11 @@ pub fn reclaim(repo: &Repository, request: Reclaim) -> Result<Reclaimed> {
         "{stale}"
     );
     let marker = workspace::idle(repo, &row.tree)?.context(stale)?;
-    let prepared = prepare(&row.tree, &marker)?;
+    let mut volume = report
+        .volumes
+        .remove(&row.device.context(stale)?)
+        .context(stale)?;
+    let prepared = prepare(&row.tree, &marker, &volume)?;
     ensure!(prepared.plan.id == request.plan, "{stale}");
     let writer = repo.lock_file()?;
     writer
@@ -346,7 +367,15 @@ pub fn reclaim(repo: &Repository, request: Reclaim) -> Result<Reclaimed> {
             && stamp(&live) == stamp(&marker),
         "{stale}"
     );
+    let current = limits()?;
+    ensure!(
+        current.budget_gib == config.budget_gib && current.min_free_gib == config.min_free_gib,
+        "storage limits changed; preview again"
+    );
     let free_before = free(&tree.path)?;
+    volume.free_bytes = free_before;
+    volume.limits(current.budget_gib, current.min_free_gib);
+    volume.allow_reclaim()?;
     remove(&prepared).context("cache cleanup interrupted; preview again")?;
     Ok(Reclaimed {
         free_before,

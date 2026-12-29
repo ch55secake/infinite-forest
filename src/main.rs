@@ -356,6 +356,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
         Command::Optimize(request) => {
+            let overrides = request.overrides();
             let report = workspaces.optimize(request)?;
             if cli.json {
                 println!("{}", serde_json::to_string(&report)?);
@@ -377,13 +378,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
                             item.path.display()
                         );
                         if let Some(plan) = item.reclaim {
-                            println!(
+                            print!(
                                 "  {} rustc sessions · {} private · {} allocated: {BIN_NAME} reclaim {}",
                                 plan.sessions,
                                 private_size(plan.size.private_bytes),
                                 size(plan.size.allocated_bytes),
                                 plan.id
                             );
+                            for option in &overrides {
+                                print!(" {option}");
+                            }
+                            println!();
                         } else if let Some(reason) = item.protected {
                             println!("  Protected: {reason}");
                         }
@@ -405,10 +410,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     size(result.removed.size.allocated_bytes),
                     result.path.display()
                 );
+                let change = result.free_after.abs_diff(result.free_before);
+                let sign = if result.free_after < result.free_before {
+                    "-"
+                } else {
+                    "+"
+                };
                 println!(
-                    "Volume free space: {} before · {} after",
+                    "Volume free space: {} before · {} after ({sign}{})",
                     size(result.free_before),
-                    size(result.free_after)
+                    size(result.free_after),
+                    size(change)
                 );
             }
         }

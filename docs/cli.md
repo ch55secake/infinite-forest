@@ -246,6 +246,12 @@ Cargo and rustc locks again. A new assignment, a changed cache or an
 unrecognized file can invalidate the plan. Stop editing and building before
 cleanup. If a plan goes stale, preview again on that host.
 
+With `budget_gib` or `min_free_gib` set, only volumes outside their limits
+get plans. Repeat any command-line overrides from the preview, as shown in
+the printed command. `reclaim` measures again and stops if the pressure has
+cleared. Each invocation handles one checkout. Without limits, any eligible
+checkout can be selected explicitly.
+
 ### Reading sizes
 
 In JSON, each category reports `files`, `logical_bytes`, `allocated_bytes`

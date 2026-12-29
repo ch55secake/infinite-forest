@@ -133,6 +133,8 @@ the local `reclaim` tool. `retained_objects` counts native objects still
 linked outside the sessions, excluded from `size`. The receipt identifies
 the checkout and removed plan, with `free_before` and `free_after` in bytes.
 Other writes and shared blocks affect free space.
+If you override `budget_gib` or `min_free_gib` in `optimize`, pass those same
+values to `reclaim`. The plan is valid only for the reviewed limits.
 
 ## MCP over stdio
 
