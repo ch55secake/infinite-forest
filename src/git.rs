@@ -268,11 +268,20 @@ impl Repository {
     }
 
     pub fn worktrees(&self) -> Result<Vec<Worktree>> {
+        self.check_location()?;
+        self.list_worktrees()
+    }
+
+    fn check_location(&self) -> Result<()> {
         ensure!(
             common_directory(&self.directory)? == self.common,
             "repository changed; restart {}",
             crate::BIN_NAME
         );
+        Ok(())
+    }
+
+    fn list_worktrees(&self) -> Result<Vec<Worktree>> {
         let list = output(git(&self.directory).args(["worktree", "list", "--porcelain", "-z"]))?;
         list.split_terminator("\0\0")
             .enumerate()
@@ -378,7 +387,7 @@ impl Repository {
         })
     }
 
-    pub fn attach(&self, target: &Target, path: &Path) -> Result<Worktree> {
+    pub fn attach(&self, target: &Target, path: &Path) -> Result<(Worktree, PathBuf)> {
         let branch = target.branch.context("expected a branch")?;
         let mut switch = git(path);
         switch.args(["switch", "--no-guess"]);
@@ -391,7 +400,18 @@ impl Repository {
             switch.arg(branch);
         }
         output(&mut switch)?;
-        self.added_tree(target, path)
+        // Switch hooks can move HEAD, replace the registration or enable
+        // sparsity. All reads must start after the switch has finished.
+        let (tree, (admin, mode)) = parallel::join(
+            || self.added_tree(target, path),
+            || parallel::join(|| self.admin(path), || checkout(path)),
+        );
+        let tree = tree?;
+        ensure!(
+            matches!(mode?, Checkout::Full),
+            "pool checkout became sparse during assignment"
+        );
+        Ok((tree, admin?))
     }
 
     pub fn add(
@@ -447,8 +467,9 @@ impl Repository {
     }
 
     fn added_tree(&self, target: &Target, destination: &Path) -> Result<Worktree> {
-        let tree = self
-            .worktrees()?
+        let (location, trees) = parallel::join(|| self.check_location(), || self.list_worktrees());
+        location?;
+        let tree = trees?
             .into_iter()
             .find(|tree| tree.path == destination)
             .context("Git did not register the new worktree at the requested path")?;
@@ -456,6 +477,7 @@ impl Repository {
             tree.branch.as_deref() == target.branch
                 && tree.head.as_ref() == Some(&target.head)
                 && !tree.primary
+                && !tree.bare
                 && !tree.locked
                 && !tree.missing
                 && !tree.prunable,

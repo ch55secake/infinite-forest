@@ -144,13 +144,12 @@ fn ready(tree: &Worktree, admin: &Path, head: &str) -> Result<bool> {
         return Ok(false);
     }
     check_idle(admin)?;
-    Ok(full_index(&tree.path)? && clean(&tree.path, head)?)
+    Ok(matches!(checkout(&tree.path)?, Checkout::Full)
+        && full_index(&tree.path)?
+        && clean(&tree.path, head)?)
 }
 
 fn full_index(path: &Path) -> Result<bool> {
-    if !matches!(checkout(path)?, Checkout::Full) {
-        return Ok(false);
-    }
     let index = bytes(git(path).args(["ls-files", "-v", "--stage", "-z"]))?;
     Ok(!index.split(|&b| b == 0).any(|line| {
         !line.is_empty() && !line.starts_with(b"H 100") && !line.starts_with(b"H 120000 ")
@@ -480,19 +479,27 @@ impl Workspaces {
             }
             // Overlap the status walk with the independent index and sparse
             // checks. A claim only validates one candidate at a time.
-            let (status, (index, caller)) = parallel::join(
-                || clean(&tree.path, &target.head),
-                || (full_index(&tree.path), checkout(self.repo.directory())),
+            let ((status, index), (caller, candidate)) = parallel::join(
+                || {
+                    parallel::join(
+                        || clean(&tree.path, &target.head),
+                        || full_index(&tree.path),
+                    )
+                },
+                || parallel::join(|| checkout(self.repo.directory()), || checkout(&tree.path)),
             );
-            if !index.unwrap_or(false) || !status.unwrap_or(false) {
+            if !matches!(candidate, Ok(Checkout::Full))
+                || !index.unwrap_or(false)
+                || !status.unwrap_or(false)
+            {
                 continue;
             }
             if !matches!(caller?, Checkout::Full) {
                 return Ok(None);
             }
-            let attached = self.repo.attach(target, &tree.path)?;
+            let (attached, live_admin) = self.repo.attach(target, &tree.path)?;
             ensure!(
-                self.repo.verify(&attached)? == admin && slot.matches(&attached),
+                live_admin == admin && slot.matches(&attached),
                 "pool checkout changed during assignment"
             );
             fs::remove_file(admin.join(SLOT_FILE))?;
