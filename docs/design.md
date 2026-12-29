@@ -61,6 +61,13 @@ branch reuse, sparse checkouts, transfers and requests that bypass sharing
 do not count. A missing history starts cold. A failed observation cannot
 invalidate a successful assignment.
 
+Automatic prewarming is a per-user, per-machine opt-in. After the assignment
+is committed, start a short-lived copy of the current executable with the
+resolved commit, worktree root and expected common Git directory. Disconnect
+its standard streams and process group. Coalesce queued requests for the same
+root and commit. A waiting worker reads the latest demand and setting before working.
+Failures never affect the original receipt. There is no automatic SSH work.
+
 Before creating more slots, an adaptive refill can reuse a detached slot
 created by a previous adaptive refill at a now quiet commit. Recheck the
 marker, original revision, demand, index and files under the writer lock.

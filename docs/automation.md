@@ -18,6 +18,9 @@ clients explicitly, or `--dry-run` to preview the files that would change.
 Run it again after upgrading to refresh the bundled adapters. It works
 outside a repository. Keep `inforest` on the agent's `PATH`.
 
+To refill local worktrees automatically after the first eligible request,
+run [`inforest prewarm --auto on`](cli.md#prewarm-worktrees) on that machine.
+
 In Codex, use `/hooks` to review and trust the three `inforest codex-hook`
 commands. Ask the agent to work in a separate checkout and use `inforest list`
 in the original repository to see its reservation.

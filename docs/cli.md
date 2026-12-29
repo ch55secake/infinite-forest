@@ -104,7 +104,21 @@ the selection. If a worktree excludes a directory you need, acquire it without
 
 ## Prewarm worktrees
 
-From a full checkout, prepare detached worktrees for upcoming tasks:
+Enable automatic prewarming once on each machine where you work:
+
+```sh
+inforest prewarm --auto on
+inforest prewarm --auto status
+```
+
+After an eligible checkout, a local background process tops up the pool
+at that exact commit and root. It exits after one pass. No service or
+watcher is required. This works for the CLI, launcher, MCP and agent
+integrations. `inforest prewarm --auto off` stops future automatic refills
+and keeps existing checkouts. The default is off. The setting lives in
+`~/.forest/prewarm.json` (`{"enabled":true}`).
+
+To prepare a fixed pool before the first request, run this from a full checkout:
 
 ```sh
 inforest prewarm --count 2 --base origin/main
