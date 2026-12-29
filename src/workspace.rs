@@ -405,7 +405,13 @@ impl Workspaces {
             !session.trim().is_empty() && !session.contains(char::is_control),
             "supply a non-empty session ID without control characters"
         );
-        let trees = self.repo.worktrees()?;
+        // Both are read-only. An existing checkout uses its own live state,
+        // so only consume the target resolution for a new checkout.
+        let (trees, target) = parallel::join(
+            || self.repo.worktrees(),
+            || self.repo.target(Some(&branch), base.as_deref()),
+        );
+        let trees = trees?;
         let existing = Self::existing(&trees, &branch)?;
         let created = existing.is_none();
         let pool_eligible = incoming.is_none() && sparse.is_none() && !no_copy_on_write;
@@ -427,7 +433,7 @@ impl Workspaces {
             })?;
             (tree, admin, record)
         } else {
-            let target = self.repo.target(Some(&branch), base.as_deref())?;
+            let target = target?;
             let root = self.root(&trees, true)?;
             let admin;
             if pool_eligible
@@ -465,7 +471,12 @@ impl Workspaces {
             }
             incoming.verify(&tree.path)?;
         }
-        let checkout = git::checkout(&tree.path)?;
+        let checkout = if prewarmed {
+            // attach already verified the live selection after checkout hooks.
+            Checkout::Full
+        } else {
+            git::checkout(&tree.path)?
+        };
         if let Some(directories) = &sparse {
             if !created {
                 git::check_directories(&tree.path, "HEAD", directories)?;

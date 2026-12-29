@@ -529,6 +529,22 @@ fn a_hook_moving_the_tip_during_a_pool_claim_cannot_publish_an_assignment() {
 }
 
 #[test]
+fn a_hook_cannot_turn_a_full_pool_claim_into_a_sparse_assignment() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = Repo::with_directories();
+    repo.run(&["prewarm", "--count", "1"]);
+    let hook = repo.main.join(".git/hooks/post-checkout");
+    fs::write(&hook, "#!/bin/sh\ngit sparse-checkout set --cone docs\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    repo.reject(ACQUIRE);
+    let changed = &repo.run(&["list"])["worktrees"][1];
+    assert_eq!(changed["checkout"]["mode"], "sparse");
+    assert!(changed["session"].is_null());
+    repo.reject(COMPETE);
+}
+
+#[test]
 fn pool_requires_an_exact_revision_root_and_full_checkout() {
     let repo = Repo::with_directories();
     let pool = repo.run(&["prewarm", "--base", "HEAD~1", "--count", "1"]);
