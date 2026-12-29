@@ -120,7 +120,8 @@ Always keep the host with a path. A remote path is for that machine only.
 starts, `hits`, two-minute `burst` and `limit`. `preview` adds the number
 of `planned` new checkouts and any `would_refresh` paths without changing
 them. A refill reports any switched slots in `refreshed`. `release` returns
-`path` and `branch`.
+`path` and `branch`. `paused` explains a storage limit that prevented an
+adaptive refill.
 
 ## MCP over stdio
 
