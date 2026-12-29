@@ -1,5 +1,92 @@
 use super::*;
 
+fn expire_demand(repo: &Repo, head: &str) {
+    let path = repo.main.join(".git/infinite-forest-demand-v1.json");
+    let mut samples: Vec<Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for s in &mut samples {
+        if s["head"] == head {
+            s["at"] = json!(0);
+        }
+    }
+    fs::write(path, serde_json::to_vec(&samples).unwrap()).unwrap();
+}
+
+#[test]
+fn adaptive_refresh_only_switches_quiet_clean_adaptive_slots() {
+    let repo = Repo::new();
+    for n in 0..6 {
+        repo.run(&["acquire", &format!("start-{n}"), "--session", "a"]);
+    }
+    let pool = repo.run(&["prewarm", "--adaptive", "--count", "6"]);
+    let old = pool["head"].as_str().unwrap();
+    let slots: Vec<_> = pool["ready"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|path| Path::new(path.as_str().unwrap()))
+        .collect();
+    let fixed = repo.run(&["prewarm", "--count", "8"]);
+    assert_eq!(fixed["created"], 2);
+    fs::write(slots[0].join("ignored"), "cache").unwrap();
+    fs::write(slots[1].join("tracked"), "user edits").unwrap();
+    git(
+        &repo.main,
+        &["worktree", "lock", slots[2].to_str().unwrap()],
+    );
+    git(slots[3], &["update-index", "--skip-worktree", "tracked"]);
+    fs::write(slots[3].join("tracked"), "hidden").unwrap();
+    fs::write(slots[4].join("notes"), "untracked").unwrap();
+    fs::write(repo.main.join("tracked"), "next").unwrap();
+    repo.commit();
+    repo.run(ACQUIRE);
+    let preview = || repo.run(&["prewarm", "--adaptive", "--preview"]);
+    let active = preview();
+    assert_eq!(active["planned"], 0);
+    assert!(active["would_refresh"].is_null());
+    expire_demand(&repo, old);
+    let plan = preview();
+    assert_eq!(plan["would_refresh"], json!([slots[5]]));
+    assert_eq!(git(slots[5], &["rev-parse", "HEAD"]).trim(), old);
+    let report = repo.run(&["prewarm", "--adaptive"]);
+    assert_eq!(report["created"], 0);
+    assert_eq!(report["refreshed"], plan["would_refresh"]);
+    assert_eq!(report["ready"], report["refreshed"]);
+    assert_eq!(report["unavailable"].as_array().unwrap().len(), 7);
+    assert_eq!(fs::read(slots[0].join("ignored")).unwrap(), b"cache");
+    assert_eq!(fs::read(slots[1].join("tracked")).unwrap(), b"user edits");
+    assert_eq!(fs::read(slots[3].join("tracked")).unwrap(), b"hidden");
+    assert_eq!(fs::read(slots[4].join("notes")).unwrap(), b"untracked");
+    let claim = repo.run(&["acquire", "fresh", "--session", "b"]);
+    assert_eq!(claim["path"], json!(slots[5]));
+    assert_eq!(fs::read(slots[5].join("tracked")).unwrap(), b"next");
+}
+
+#[test]
+fn interrupted_refresh_stays_unavailable_even_after_local_data_is_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new();
+    repo.run(ACQUIRE);
+    let first = repo.run(&["prewarm", "--adaptive"]);
+    let slot = Path::new(first["ready"][0].as_str().unwrap());
+    expire_demand(&repo, first["head"].as_str().unwrap());
+    fs::write(repo.main.join("tracked"), "next").unwrap();
+    repo.commit();
+    repo.run(&["acquire", "next", "--session", "a"]);
+    let hook = repo.main.join(".git/hooks/post-checkout");
+    fs::write(&hook, "#!/bin/sh\necho hook >ignored\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    repo.reject(&["prewarm", "--adaptive"]);
+    fs::remove_file(hook).unwrap();
+    assert_eq!(fs::read(slot.join("ignored")).unwrap(), b"hook\n");
+    fs::remove_file(slot.join("ignored")).unwrap();
+    let next = repo.run(&["prewarm", "--adaptive"]);
+    assert_eq!(next["unavailable"], json!([slot]));
+    assert_eq!(next["created"], 1);
+    let claim = repo.run(&["acquire", "after", "--session", "a"]);
+    assert_ne!(claim["path"], json!(slot));
+    assert!(git(slot, &["branch", "--show-current"]).is_empty());
+}
+
 #[test]
 fn previews_leave_git_and_the_worktree_root_untouched() {
     let repo = Repo::new();

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use super::{RECORD_FILE, Workspaces};
-use crate::git::{Checkout, Target, Worktree, bytes, check_idle, checkout, git};
+use crate::git::{Checkout, Target, Worktree, bytes, check_idle, checkout, git, output};
 use crate::parallel;
 
 pub(super) mod demand;
@@ -51,37 +51,46 @@ pub struct Pool {
     pub adaptive: Option<Demand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub would_refresh: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refreshed: Vec<PathBuf>,
 }
 
 impl Pool {
-    fn shortfall(&self) -> usize {
+    fn additions(&self) -> usize {
         self.requested
-            .saturating_sub(self.ready.len())
+            .saturating_sub(self.ready.len() + self.would_refresh.len())
             .min(LIMIT.saturating_sub(self.ready.len() + self.unavailable.len()))
     }
 }
 
 // The marker lives in the linked registration. A detached HEAD alone never
 // gives us ownership, even when it has exactly the right commit and path.
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 struct Slot {
     path: PathBuf,
     device: u64,
     inode: u64,
-    head: String,
+    // No head while switching revisions. A crash leaves the slot unavailable
+    // and counted against the cap, even if the switch changed HEAD on disk.
+    head: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    adaptive: bool,
 }
 
 impl Slot {
     // Pin the directory identity before Git or any checkout hook runs. The
     // in-memory slot is invisible to acquire until we publish its marker.
-    fn reserve(path: PathBuf, head: &str) -> Result<Self> {
+    fn reserve(path: PathBuf, head: &str, adaptive: bool) -> Result<Self> {
         fs::create_dir(&path)?;
         let meta = path.symlink_metadata()?;
         Ok(Self {
             path,
             device: meta.dev(),
             inode: meta.ino(),
-            head: head.to_owned(),
+            head: Some(head.to_owned()),
+            adaptive,
         })
     }
 
@@ -96,14 +105,22 @@ impl Slot {
         if tree.primary || tree.branch.is_some() || admin.join(RECORD_FILE).try_exists().ok()? {
             return None;
         }
-        let slot: Self = serde_json::from_slice(&fs::read(admin.join(SLOT_FILE)).ok()?).ok()?;
+        let marker = admin.join(SLOT_FILE);
+        if !marker.symlink_metadata().ok()?.is_file() {
+            return None;
+        }
+        let slot: Self = serde_json::from_slice(&fs::read(marker).ok()?).ok()?;
         slot.matches(tree).then_some(slot)
     }
 
-    fn publish(&self, admin: &Path) -> Result<()> {
+    fn save(&self, admin: &Path, replace: bool) -> Result<()> {
         let mut temp = NamedTempFile::new_in(admin)?;
         serde_json::to_writer(&mut temp, self)?;
-        temp.persist_noclobber(admin.join(SLOT_FILE))?;
+        if replace {
+            temp.persist(admin.join(SLOT_FILE))?;
+        } else {
+            temp.persist_noclobber(admin.join(SLOT_FILE))?;
+        }
         Ok(())
     }
 }
@@ -157,7 +174,8 @@ impl Workspaces {
     fn inspect_pool(&self, trees: &[Worktree], root: &Path, pool: &mut Pool) {
         let slots = parallel::map(trees, |tree| {
             let (admin, slot) = self.slot(tree, root)?;
-            let usable = slot.head == pool.head && ready(tree, &admin, &pool.head).unwrap_or(false);
+            let usable = slot.head.as_ref() == Some(&pool.head)
+                && ready(tree, &admin, &pool.head).unwrap_or(false);
             Some((slot.path, usable))
         });
         pool.ready.clear();
@@ -169,6 +187,24 @@ impl Workspaces {
                 pool.unavailable.push(path);
             }
         }
+    }
+
+    // Only rotate an adaptive slot at its original, now quiet revision.
+    // Fixed-count slots, user-detached checkouts and changed registrations
+    // are not candidates, even if the pool is full.
+    fn refreshable(
+        &self,
+        tree: &Worktree,
+        root: &Path,
+        demand: &Demand,
+    ) -> Option<(PathBuf, Slot)> {
+        let (admin, slot) = self.slot(tree, root)?;
+        let old = slot.head.as_deref()?;
+        (slot.adaptive
+            && !demand.active(old)
+            && !self.repo.directory().starts_with(&slot.path)
+            && ready(tree, &admin, old).unwrap_or(false))
+        .then_some((admin, slot))
     }
 
     fn plan_pool(&self, request: &Prewarm) -> Result<(Target<'static>, PathBuf, Pool)> {
@@ -196,15 +232,74 @@ impl Workspaces {
             unavailable: Vec::new(),
             adaptive,
             planned: None,
+            would_refresh: Vec::new(),
+            refreshed: Vec::new(),
         };
         self.inspect_pool(&trees, &root, &mut pool);
+        if let Some(demand) = &pool.adaptive
+            && pool.ready.len() < pool.requested
+        {
+            pool.would_refresh = trees
+                .iter()
+                .filter(|tree| pool.unavailable.contains(&tree.path))
+                .filter_map(|tree| self.refreshable(tree, &root, demand))
+                .map(|(_, slot)| slot.path)
+                .take(pool.requested - pool.ready.len())
+                .collect();
+        }
         Ok((target, root, pool))
+    }
+
+    fn refresh(&self, root: &Path, path: &Path, pool: &mut Pool) -> Result<()> {
+        let (admin, mut slot) = {
+            let _lock = self.repo.lock()?;
+            let live = self.repo.worktrees()?;
+            let demand = Demand::read(&self.repo, root, &pool.head, LIMIT)?;
+            let Some((admin, mut slot)) = live
+                .iter()
+                .find(|tree| tree.path == path)
+                .and_then(|tree| self.refreshable(tree, root, &demand))
+            else {
+                return Ok(());
+            };
+            slot.head = None;
+            slot.save(&admin, true)?;
+            (admin, slot)
+        };
+        // Never force a switch or let Git overwrite a newly ignored file.
+        // Hooks can run here; keep the writer lock free for other checkouts.
+        output(git(path).args([
+            "checkout",
+            "--detach",
+            "--no-overwrite-ignore",
+            "--no-recurse-submodules",
+            &pool.head,
+        ]))
+        .with_context(|| format!("could not refresh {}; inspect it with Git", path.display()))?;
+        let _lock = self.repo.lock()?;
+        let live = self.repo.worktrees()?;
+        let tree = live
+            .iter()
+            .find(|tree| tree.path == path)
+            .context("refresh checkout disappeared")?;
+        ensure!(
+            self.slot(tree, root)
+                .is_some_and(|(dir, current)| dir == admin && current == slot)
+                && ready(tree, &admin, &pool.head)?,
+            "checkout changed during refresh; inspect {}",
+            path.display()
+        );
+        slot.head = Some(pool.head.clone());
+        slot.save(&admin, true)?;
+        pool.refreshed.push(slot.path);
+        self.inspect_pool(&live, root, pool);
+        Ok(())
     }
 
     pub fn prewarm(&self, request: &Prewarm) -> Result<Pool> {
         if request.preview {
             let (_, _, mut pool) = self.plan_pool(request)?;
-            pool.planned = Some(pool.shortfall());
+            pool.planned = Some(pool.additions());
             return Ok(pool);
         }
         // Only refillers wait on this lock. Always take it before the
@@ -214,17 +309,24 @@ impl Workspaces {
             .append(true)
             .open(self.repo.common().join("infinite-forest-prewarm.lock"))?;
         refill.lock()?;
-        let mut lock = self.repo.lock()?;
+        // Planning is advisory; refillers are serialized, and claims can
+        // only reduce the available slots while this pass is running.
         let (target, root, mut pool) = self.plan_pool(request)?;
         // Bound this pass even when agents keep taking slots as we build.
-        let missing = pool.shortfall();
+        let missing = pool.additions();
+        for path in std::mem::take(&mut pool.would_refresh) {
+            self.refresh(&root, &path, &mut pool)?;
+        }
         for _ in 0..missing {
-            let slot = Slot::reserve(Self::destination(&root, "pool"), &target.head)?;
-            drop(lock);
+            let slot = Slot::reserve(
+                Self::destination(&root, "pool"),
+                &target.head,
+                request.adaptive,
+            )?;
             let (tree, _) = self.repo.add(&target, &slot.path, None, true)?;
             let admin = self.repo.verify(&tree)?;
 
-            lock = self.repo.lock()?;
+            let _lock = self.repo.lock()?;
             let live = self.repo.worktrees()?;
             let tree = live
                 .iter()
@@ -246,7 +348,7 @@ impl Workspaces {
                 "pool filled during checkout; inspect {}",
                 slot.path.display()
             );
-            slot.publish(&admin)?;
+            slot.save(&admin, false)?;
             pool.ready.push(slot.path);
             pool.created += 1;
             if pool.ready.len() >= pool.requested {
@@ -268,7 +370,7 @@ impl Workspaces {
             let Some((admin, slot)) = self.slot(tree, root) else {
                 continue;
             };
-            if slot.head != target.head
+            if slot.head.as_ref() != Some(&target.head)
                 || self.repo.directory().starts_with(&tree.path)
                 || !ready(tree, &admin, &target.head).unwrap_or(false)
             {

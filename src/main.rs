@@ -406,6 +406,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         if let Some(planned) = pool.planned {
                             println!("Would create {planned} checkouts.");
                         }
+                        for path in &pool.would_refresh {
+                            println!("Would refresh {}", path.display());
+                        }
+                        for path in &pool.refreshed {
+                            println!("Refreshed {}", path.display());
+                        }
                         println!(
                             "{} ready at {} ({} new)",
                             pool.ready.len(),
@@ -416,9 +422,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                             println!("{}", path.display());
                         }
                         for path in &pool.unavailable {
-                            eprintln!("Skipped: {}", path.display());
+                            if !pool.would_refresh.contains(path) {
+                                eprintln!("Skipped: {}", path.display());
+                            }
                         }
-                        if pool.ready.len() + pool.planned.unwrap_or(0) < pool.requested {
+                        if pool.ready.len() + pool.would_refresh.len() + pool.planned.unwrap_or(0)
+                            < pool.requested
+                        {
                             eprintln!("Pool below target. Slots may have been claimed or skipped.");
                         }
                     }
@@ -427,6 +437,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     break;
                 }
                 pool.created = 0;
+                pool.refreshed.clear();
                 last = Some(pool);
                 std::thread::sleep(std::time::Duration::from_secs(5));
             }

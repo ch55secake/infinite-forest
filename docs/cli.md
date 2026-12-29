@@ -131,6 +131,11 @@ demand for 30 minutes. With no recent demand the target is zero. A lower
 target stops refills; it never removes worktrees. `--preview` also works
 with a fixed count and writes no files.
 
+When you start work at a new commit, adaptive refills prefer to switch a
+clean, detached adaptive slot whose old commit has no recent demand.
+`--preview` lists these paths separately. Fixed-count slots, edited or
+locked checkouts and previously assigned branches are never repurposed.
+
 `acquire` uses a clean worktree under the same root at the exact starting
 commit, or creates one if none matches. Sparse requests, `--no-copy-on-write`
 and incoming SSH transfers bypass the pool. Released worktrees stay with
